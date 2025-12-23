@@ -1,3 +1,4 @@
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TypeId {
     INVALID,
     BOOLEAN,
@@ -9,6 +10,11 @@ pub enum TypeId {
     VARCHAR,
     TIMESTAMP,
     VECTOR,
+}
+
+pub trait Limits {
+    const MIN: Self;
+    const MAX: Self;
 }
 
 impl TypeId {
@@ -25,10 +31,5 @@ impl TypeId {
             TypeId::TIMESTAMP => 8,
             TypeId::VECTOR => 16,
         }
-    }
-
-    #[allow(non_snake_case)]
-    pub fn MAX<T>(&self) -> T {
-        unimplemented!()
     }
 }
