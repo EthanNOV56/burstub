@@ -10,3 +10,7 @@ log = "0.4.29"
 serde = "1.0.228"
 thiserror = "2.0.17"
 tokio = "1.48.0"
+
+[[bin]]
+name = "nc-shell"
+path = "src/bin/nc_shell.rs"
