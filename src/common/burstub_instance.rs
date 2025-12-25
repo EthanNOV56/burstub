@@ -3,12 +3,13 @@ use crate::{
     catalog::catalog::Catalog,
     common::config::BUFFER_POOL_SIZE,
     concurrency::{
-        lock_manager::LockManager, transaction::Transaction,
-        transaction_manager::TransactionManager,
+        lock_manager::{LockManager, ManageLock},
+        transaction::Transaction,
+        transaction_manager::{ManageTransaction, TransactionManager},
     },
     execution::execution_engine::ExecutionEngine,
     recovery::{
-        checkpoint_manager::CheckPointManager,
+        checkpoint_manager::{CheckPointManager, ManageCheckPoint},
         log_manager::{LogManager, ManageLog},
     },
     storage::disk::{
@@ -23,11 +24,11 @@ use std::{path::Path, sync::Arc};
 
 pub struct BurstUBInstance {
     pub disk_manager: Option<Arc<dyn ManageDisk>>,
-    pub buffer_pool_manager: Option<Box<dyn ManageBufferPool>>,
-    pub lock_manager: Option<Box<dyn LockManager>>,
-    pub transaction_manager: Option<Box<dyn TransactionManager>>,
+    pub buffer_pool_manager: Option<Arc<dyn ManageBufferPool>>,
+    pub lock_manager: Option<Arc<dyn ManageLock>>,
+    pub transaction_manager: Option<Arc<dyn ManageTransaction>>,
     pub log_manager: Option<Arc<dyn ManageLog>>,
-    pub checkpoint_manager: Option<Box<dyn CheckPointManager>>,
+    pub checkpoint_manager: Option<Box<dyn ManageCheckPoint>>,
     pub catalog: Option<Box<dyn Catalog>>,
     pub execution_engine: Option<Box<dyn ExecutionEngine>>,
     // /** Coordination for catalog */
@@ -88,13 +89,39 @@ impl<P: AsRef<Path>> BurstUBBuilder<P> {
             Arc::new(DiskManagerUnlimitedMemory::new())
         };
         self.i.disk_manager = Some(dm.clone());
-        self.i.log_manager = Some(Arc::new(LogManager::new(dm.clone())));
-        self.i.buffer_pool_manager = Some(Box::new(BufferPoolManager::new(
+        let lgm = Some(Arc::new(LogManager::new(dm.clone())));
+        self.i.log_manager = lgm.clone().map(|a| a as Arc<dyn ManageLog>);
+        self.i.buffer_pool_manager = Some(Arc::new(BufferPoolManager::new(
             self.bpm_size,
             None,
             dm,
             self.i.log_manager.clone(),
         )));
+
+        if cfg!(feature = "lock_manager") {
+            let lkm = Arc::new(LockManager::new());
+            self.i.lock_manager = Some(lkm.clone());
+            self.i.transaction_manager = Some(Arc::new(TransactionManager::new(lkm)));
+            // self.i.lock_manager.txn_manager = self.i.transaction_manager.clone();
+        } else {
+            self.i.transaction_manager = None;
+        }
+
+        if cfg!(feature = "checkpoint_manager") {
+            self.i.checkpoint_manager = Some(Box::new(CheckPointManager::new(
+                self.i.transaction_manager.clone(),
+                lgm,
+                self.i.buffer_pool_manager.clone(),
+            )))
+        }
+        // // Catalog related.
+        // catalog_ = std::make_unique<Catalog>(buffer_pool_manager_.get(), lock_manager_.get(), log_manager_.get());
+
+        // txn_manager_->catalog_ = catalog_.get();
+
+        // // Execution engine related.
+        // execution_engine_ = std::make_unique<ExecutionEngine>(buffer_pool_manager_.get(), txn_manager_.get(), catalog_.get());
+
         self.i
     }
 }

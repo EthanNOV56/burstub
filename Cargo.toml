@@ -13,6 +13,10 @@ serde = "1.0.228"
 thiserror = "2.0.17"
 tokio = "1.48.0"
 
+[features]
+lock_manager = []
+checkpoint_manager = []
+
 [[bin]]
 name = "shell"
 path = "src/bin/shell.rs"
