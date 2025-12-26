@@ -1,24 +1,30 @@
 use std::fmt::Display;
 
-pub trait Transaction {
+pub trait TransactionImpl {
     fn get_transaction_state(&self) -> TransactionState;
     fn get_transaction_id_human_readable(&self) -> String;
 }
 
 pub enum TransactionState {
-    RUNNING = 0,
-    TAINTED,
-    COMMITTED = 100,
-    ABORTED,
+    Running = 0,
+    Tainted,
+    Committed = 100,
+    Aborted,
+}
+
+pub enum IsolationLevel {
+    ReadUncommitted,
+    SnapshotIsolation,
+    Serializable,
 }
 
 impl Display for TransactionState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            TransactionState::RUNNING => write!(f, "RUNNING"),
-            TransactionState::TAINTED => write!(f, "TAINTED"),
-            TransactionState::COMMITTED => write!(f, "COMMITTED"),
-            TransactionState::ABORTED => write!(f, "ABORTED"),
+            TransactionState::Running => write!(f, "RUNNING"),
+            TransactionState::Tainted => write!(f, "TAINTED"),
+            TransactionState::Committed => write!(f, "COMMITTED"),
+            TransactionState::Aborted => write!(f, "ABORTED"),
         }
     }
 }

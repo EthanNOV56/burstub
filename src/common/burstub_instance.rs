@@ -1,13 +1,16 @@
 use crate::{
     buffer::buffer_pool_manager::{BufferPoolManager, ManageBufferPool},
-    catalog::catalog::Catalog,
+    catalog::catalog::{Catalog, CatalogImpl},
     common::config::BUFFER_POOL_SIZE,
     concurrency::{
         lock_manager::{LockManager, ManageLock},
-        transaction::Transaction,
+        transaction::TransactionImpl,
         transaction_manager::{ManageTransaction, TransactionManager},
     },
-    execution::execution_engine::ExecutionEngine,
+    execution::{
+        check_options::CheckOptions,
+        execution_engine::{ExecutionEngine, Executor},
+    },
     recovery::{
         checkpoint_manager::{CheckPointManager, ManageCheckPoint},
         log_manager::{LogManager, ManageLog},
@@ -20,50 +23,112 @@ use crate::{
 
 use anyhow::Result;
 
-use std::{path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Arc, Mutex, Weak},
+};
 
+//TODO: initialize lock_manager, checkpoint_manager and log_manager
+// with conditional compilation
+// drop Arc if not needed
 pub struct BurstUBInstance {
-    pub disk_manager: Option<Arc<dyn ManageDisk>>,
-    pub buffer_pool_manager: Option<Arc<dyn ManageBufferPool>>,
+    pub disk_manager: Arc<dyn ManageDisk>,
+    pub buffer_pool_manager: Arc<dyn ManageBufferPool>,
     pub lock_manager: Option<Arc<dyn ManageLock>>,
-    pub transaction_manager: Option<Arc<dyn ManageTransaction>>,
+    pub transaction_manager: Arc<dyn ManageTransaction>,
     pub log_manager: Option<Arc<dyn ManageLog>>,
-    pub checkpoint_manager: Option<Box<dyn ManageCheckPoint>>,
-    pub catalog: Option<Box<dyn Catalog>>,
-    pub execution_engine: Option<Box<dyn ExecutionEngine>>,
+    pub checkpoint_manager: Option<Arc<dyn ManageCheckPoint>>,
+    pub catalog: Arc<dyn CatalogImpl>,
+    pub execution_engine: Box<dyn Executor>,
     // /** Coordination for catalog */
     // std::shared_mutex catalog_lock_;
-    // std::unordered_map<std::string, std::string> session_variables_;
+    session_variables: Arc<Mutex<HashMap<String, String>>>,
     // Transaction *current_txn_{nullptr};
     // bool managed_txn_mode_{false};
 }
 
-impl Default for BurstUBInstance {
-    fn default() -> Self {
-        Self {
-            disk_manager: None,
-            buffer_pool_manager: None,
-            lock_manager: None,
-            transaction_manager: None,
-            log_manager: None,
-            checkpoint_manager: None,
-            catalog: None,
-            execution_engine: None,
-        }
-    }
-}
-
 pub struct BurstUBBuilder<P: AsRef<Path>> {
-    i: BurstUBInstance,
     path: Option<P>,
     bpm_size: usize,
 }
 
 impl<P: AsRef<Path>> BurstUBBuilder<P> {
     #[must_use]
+    fn build_disk_manager(&self) -> Arc<dyn ManageDisk> {
+        if let Some(path) = &self.path {
+            Arc::new(DiskManager::new(path))
+        } else {
+            Arc::new(DiskManagerUnlimitedMemory::new())
+        }
+    }
+
+    #[must_use]
+    fn build_buffer_pool_manager(
+        &self,
+        dm: Arc<dyn ManageDisk>,
+        lgm: Option<Arc<dyn ManageLog>>,
+    ) -> Arc<dyn ManageBufferPool> {
+        Arc::new(BufferPoolManager::new(self.bpm_size, None, dm, lgm))
+    }
+
+    #[must_use]
+    fn build_log_manager(&self, dm: Arc<dyn ManageDisk>) -> Option<Arc<dyn ManageLog>> {
+        if cfg!(feature = "checkpoint_manager") {
+            Some(Arc::new(LogManager::new(dm)))
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    fn build_lock_manager(&self) -> Option<Arc<dyn ManageLock>> {
+        if cfg!(feature = "lock_manager") {
+            Some(Arc::new(LockManager::new()))
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    fn build_checkpoint_manager(
+        &self,
+        txnm: Arc<dyn ManageTransaction>,
+        lgm: Option<Arc<dyn ManageLog>>,
+        bpm: Arc<dyn ManageBufferPool>,
+    ) -> Option<Arc<dyn ManageCheckPoint>> {
+        if cfg!(feature = "checkpoint_manager") {
+            Some(Arc::new(CheckPointManager::new(txnm, lgm.unwrap(), bpm)))
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    fn build_catalog(
+        &self,
+        bpm: Arc<dyn ManageBufferPool>,
+        lkm: Option<Arc<dyn ManageLock>>,
+        lgm: Option<Arc<dyn ManageLog>>,
+    ) -> Arc<dyn CatalogImpl> {
+        Arc::new(Catalog::new(bpm, lkm, lgm))
+    }
+
+    #[must_use]
+    fn build_execution_engine(
+        &self,
+        bpm: Arc<dyn ManageBufferPool>,
+        txnm: Arc<dyn ManageTransaction>,
+        ctl: Arc<dyn CatalogImpl>,
+    ) -> Box<dyn Executor> {
+        Box::new(ExecutionEngine::new(bpm, txnm, ctl))
+    }
+}
+
+impl<P: AsRef<Path>> BurstUBBuilder<P> {
+    #[must_use]
     pub fn new() -> Self {
         Self {
-            i: BurstUBInstance::default(),
             path: None,
             bpm_size: BUFFER_POOL_SIZE,
         }
@@ -82,66 +147,94 @@ impl<P: AsRef<Path>> BurstUBBuilder<P> {
     }
 
     #[must_use]
-    pub fn build(mut self) -> BurstUBInstance {
-        let dm: Arc<dyn ManageDisk> = if let Some(path) = self.path {
-            Arc::new(DiskManager::new(path))
-        } else {
-            Arc::new(DiskManagerUnlimitedMemory::new())
-        };
-        self.i.disk_manager = Some(dm.clone());
-        let lgm = Some(Arc::new(LogManager::new(dm.clone())));
-        self.i.log_manager = lgm.clone().map(|a| a as Arc<dyn ManageLog>);
-        self.i.buffer_pool_manager = Some(Arc::new(BufferPoolManager::new(
-            self.bpm_size,
-            None,
-            dm,
-            self.i.log_manager.clone(),
-        )));
+    pub fn build(self) -> BurstUBInstance {
+        let dm = self.build_disk_manager();
+        let lgm = self.build_log_manager(dm.clone());
+        let bpm = self
+            .build_buffer_pool_manager(dm.clone(), lgm.clone().map(|a| a as Arc<dyn ManageLog>));
+        let lkm = self.build_lock_manager();
 
-        if cfg!(feature = "lock_manager") {
-            let lkm = Arc::new(LockManager::new());
-            self.i.lock_manager = Some(lkm.clone());
-            self.i.transaction_manager = Some(Arc::new(TransactionManager::new(lkm)));
-            // self.i.lock_manager.txn_manager = self.i.transaction_manager.clone();
-        } else {
-            self.i.transaction_manager = None;
+        let txnm = Arc::new(TransactionManager::new(
+            lkm.clone().map(|l| l as Arc<dyn ManageLock>),
+        ));
+
+        // if let Some(lkm_raw) = lkm.as_mut() {
+        //     lkm_raw.set_transaction_manager(Arc::downgrade(
+        //         &(txnm.clone() as Arc<dyn ManageTransaction>),
+        //     ));
+        // }
+        // lkm.start_deadlock_detection();
+
+        let ckptm = self.build_checkpoint_manager(txnm.clone(), lgm.clone(), bpm.clone());
+        let ctl = self.build_catalog(bpm.clone(), lkm.clone(), lgm.clone());
+        // txnm.set_catalog(ctl.clone());
+        let ee = self.build_execution_engine(bpm.clone(), txnm.clone(), ctl.clone());
+
+        BurstUBInstance {
+            disk_manager: dm,
+            log_manager: lgm,
+            buffer_pool_manager: bpm,
+            lock_manager: lkm,
+            transaction_manager: txnm,
+            checkpoint_manager: ckptm,
+            catalog: ctl,
+            execution_engine: ee,
+            session_variables: Arc::new(Mutex::new(HashMap::new())),
         }
-
-        if cfg!(feature = "checkpoint_manager") {
-            self.i.checkpoint_manager = Some(Box::new(CheckPointManager::new(
-                self.i.transaction_manager.clone(),
-                lgm,
-                self.i.buffer_pool_manager.clone(),
-            )))
-        }
-        // // Catalog related.
-        // catalog_ = std::make_unique<Catalog>(buffer_pool_manager_.get(), lock_manager_.get(), log_manager_.get());
-
-        // txn_manager_->catalog_ = catalog_.get();
-
-        // // Execution engine related.
-        // execution_engine_ = std::make_unique<ExecutionEngine>(buffer_pool_manager_.get(), txn_manager_.get(), catalog_.get());
-
-        self.i
     }
 }
 
 impl BurstUBInstance {
-    pub fn generate_mock_table(&mut self) {}
-
-    pub fn generate_test_table(&mut self) {}
-
-    pub fn enable_managed_txn(&mut self) {}
-
-    pub fn current_managed_txn(&self) -> Option<&Box<dyn Transaction>> {
-        self.transaction_manager
-            .as_ref()
-            .and_then(|tm| tm.current_txn())
+    pub fn generate_mock_table(&mut self) {
+        unimplemented!("generate_mock_table")
     }
 
-    pub fn execute_sql(&self, query: &str, writer: &dyn ResultWriter) -> Result<()> {
-        // self.execution_engine.as_ref().unwrap().execute_sql(query, writer)
-        unimplemented!()
+    pub fn generate_test_table(&mut self) {
+        unimplemented!("generate_test_table")
+    }
+
+    pub fn enable_managed_txn(&mut self) {
+        unimplemented!("enable_managed_txn")
+    }
+
+    pub fn current_managed_txn(&self) -> Option<&Box<dyn TransactionImpl>> {
+        self.transaction_manager.as_ref().current_txn()
+    }
+
+    pub fn execute_sql(
+        &self,
+        query: &str,
+        writer: &dyn ResultWriter,
+        check_options: Option<Arc<CheckOptions>>,
+    ) -> Result<()> {
+        println!("Executing SQL query: {}", query);
+        unimplemented!();
+        let is_local_txn = self.transaction_manager.as_ref().current_txn().is_some();
+        // let txn = if is_local_txn {
+        //     self.transaction_manager.as_ref().current_txn().unwrap()
+        // } else {
+        //     self.transaction_manager.as_ref().begin()
+        // };
+        // let mut res = self.execute_sql_txn(query, writer, txn, check_options);
+        // if !is_local_txn && self.transaction_manager.commit(txn).is_err() {
+        //     res = Err(Error::new(ErrorKind::Other, "failed to commit txn"));
+        // }
+
+        // if res.is_err() {
+        // self.transaction_manager.abort_txn(txn);
+        // current_txn_ = nullptr;
+        // }
+        // res
+    }
+
+    pub fn execute_sql_txn(
+        &self,
+        query: &str,
+        writer: &dyn ResultWriter,
+        txn: &dyn TransactionImpl,
+        check_options: Option<Arc<CheckOptions>>,
+    ) -> Result<()> {
+        unimplemented!("execute_sql_txn")
     }
 }
 

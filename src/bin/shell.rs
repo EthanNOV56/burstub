@@ -1,5 +1,5 @@
 use burstub::{
-    common::burstub_instance::{BurstUBBuilder, BurstUBInstance, FortTableWriter, ResultWriter},
+    common::burstub_instance::{BurstUBBuilder, FortTableWriter, ResultWriter},
     concurrency::transaction::TransactionState,
 };
 
@@ -22,13 +22,10 @@ fn main() -> Result<()> {
     let mut rl: rustyline::Editor<(), _> = rustyline::Editor::with_config(config)?;
 
     let mut burstub = BurstUBBuilder::new().set_path("test.burstub").build();
-    burstub.generate_mock_table();
 
-    if burstub.buffer_pool_manager.is_some() {
-        burstub.generate_test_table();
-    }
-
-    burstub.enable_managed_txn();
+    // burstub.generate_mock_table();
+    // burstub.generate_test_table();
+    // burstub.enable_managed_txn();
 
     println!("Welcome to the BurstUB shell! Type \\help to learn more.");
     println!("[FBI WARNING] Miri UNPASSED!\n");
@@ -44,7 +41,7 @@ fn main() -> Result<()> {
             };
             if let Some(txn) = burstub.current_managed_txn() {
                 context_prompt = match txn.get_transaction_state() {
-                    TransactionState::RUNNING => {
+                    TransactionState::Running => {
                         format!("txn{}> ", txn.get_transaction_id_human_readable())
                     }
                     _ => format!(
@@ -93,7 +90,10 @@ fn main() -> Result<()> {
         //   }
 
         let writer = FortTableWriter::new();
-        burstub.execute_sql(&query, &writer)?;
-        writer.write_result();
+        if let Err(err) = burstub.execute_sql(&query, &writer, None) {
+            eprintln!("Error executing SQL query: {}", err);
+        } else {
+            writer.write_result();
+        }
     }
 }

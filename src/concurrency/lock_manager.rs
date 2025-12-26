@@ -1,16 +1,23 @@
 use crate::concurrency::transaction_manager::ManageTransaction;
 
-use std::sync::Arc;
+use std::sync::Weak;
 
-pub trait ManageLock {}
-pub struct LockManager {
-    pub txn_manager: Option<Arc<dyn ManageTransaction>>,
+pub trait ManageLock {
+    fn set_transaction_manager(&mut self, txnm: Weak<dyn ManageTransaction>);
 }
 
-impl ManageLock for LockManager {}
+pub struct LockManager {
+    pub txn_manager: Option<Weak<dyn ManageTransaction>>,
+}
+
+impl ManageLock for LockManager {
+    fn set_transaction_manager(&mut self, txnm: Weak<dyn ManageTransaction>) {
+        self.txn_manager = Some(txnm);
+    }
+}
 
 impl LockManager {
     pub fn new() -> Self {
-        unimplemented!()
+        Self { txn_manager: None }
     }
 }
