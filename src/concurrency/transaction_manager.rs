@@ -8,7 +8,7 @@ use std::sync::Arc;
 //TODO: consider refactoring
 // TransactionManager
 // TransactionManagerWithLock
-pub trait ManageTransaction {
+pub trait ManageTransaction: Send + Sync {
     fn current_txn(&self) -> Option<&Box<dyn TransactionImpl>>;
     fn begin(&self, iso: Option<IsolationLevel>) -> Box<dyn TransactionImpl>;
 }

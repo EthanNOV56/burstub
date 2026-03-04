@@ -5,7 +5,7 @@ use crate::{
 
 use std::sync::Arc;
 
-pub trait CatalogImpl {}
+pub trait CatalogImpl: Send + Sync {}
 
 pub struct Catalog;
 

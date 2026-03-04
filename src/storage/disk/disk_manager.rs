@@ -26,7 +26,7 @@ impl FileHandle {
     }
 }
 
-pub trait ManageDisk {
+pub trait ManageDisk: Send + Sync {
     /// Shut down the disk manager and close all the file resources.
     // fn shutdown(&mut self);
 

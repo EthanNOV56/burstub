@@ -31,7 +31,7 @@ pub enum BufferPoolError {
 }
 
 /// Buffer pool manager trait
-pub trait ManageBufferPool {
+pub trait ManageBufferPool: Send + Sync {
     /// Allocate a new page
     fn new_page(&self) -> Result<PageId, BufferPoolError>;
     

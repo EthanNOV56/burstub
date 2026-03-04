@@ -9,7 +9,8 @@ use crate::{
     },
     execution::{
         check_options::CheckOptions,
-        execution_engine::{ExecutionEngine, Executor},
+        executor::Executor,
+        execution_engine::ExecutionEngine,
     },
     recovery::{
         checkpoint_manager::{CheckPointManager, ManageCheckPoint},

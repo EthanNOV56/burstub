@@ -2,7 +2,7 @@ use crate::concurrency::transaction_manager::ManageTransaction;
 
 use std::sync::Weak;
 
-pub trait ManageLock {
+pub trait ManageLock: Send + Sync {
     fn set_transaction_manager(&mut self, txnm: Weak<dyn ManageTransaction>);
 }
 
