@@ -5,6 +5,7 @@ use crate::execution::types::PlanType;
 use super::plan_node::PlanNode;
 
 /// Sequential scan plan node
+#[derive(Debug, Clone)]
 pub struct SeqScanPlanNode {
     table_name: String,
     filter_predicate: Option<String>,

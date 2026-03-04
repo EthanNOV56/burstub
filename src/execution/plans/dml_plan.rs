@@ -5,13 +5,14 @@ use crate::execution::types::PlanType;
 use super::plan_node::PlanNode;
 
 /// Insert plan node - inserts tuples into a table
+#[derive(Clone)]
 pub struct InsertPlanNode {
     table_name: String,
-    values: Vec<String>,  // Values to insert
+    values: Vec<Vec<String>>,  // Values to insert (multiple rows)
 }
 
 impl InsertPlanNode {
-    pub fn new(table_name: String, values: Vec<String>) -> Self {
+    pub fn new(table_name: String, values: Vec<Vec<String>>) -> Self {
         Self {
             table_name,
             values,
@@ -22,7 +23,7 @@ impl InsertPlanNode {
         &self.table_name
     }
 
-    pub fn values(&self) -> &[String] {
+    pub fn values(&self) -> &[Vec<String>] {
         &self.values
     }
 }
@@ -42,6 +43,7 @@ impl PlanNode for InsertPlanNode {
 }
 
 /// Update plan node - updates tuples in a table
+#[derive(Clone)]
 pub struct UpdatePlanNode {
     table_name: String,
     updates: Vec<(String, String)>,  // (column, value) pairs
@@ -79,6 +81,7 @@ impl PlanNode for UpdatePlanNode {
 }
 
 /// Delete plan node - deletes tuples from a table
+#[derive(Clone)]
 pub struct DeletePlanNode {
     table_name: String,
 }
