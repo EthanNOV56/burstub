@@ -1,6 +1,9 @@
 use crate::{
     buffer::buffer_pool_manager::{BufferPoolManager, ManageBufferPool},
-    catalog::catalog::{Catalog, CatalogImpl},
+    catalog::{
+        catalog::{Catalog, CatalogImpl, ColumnInfo, DataType},
+        table_manager::TableManager,
+    },
     common::config::BUFFER_POOL_SIZE,
     concurrency::{
         lock_manager::{LockManager, ManageLock},
@@ -41,7 +44,8 @@ pub struct BurstUBInstance {
     pub transaction_manager: Arc<dyn ManageTransaction>,
     pub log_manager: Option<Arc<dyn ManageLog>>,
     pub checkpoint_manager: Option<Arc<dyn ManageCheckPoint>>,
-    pub catalog: Arc<dyn CatalogImpl>,
+    pub catalog: Arc<Catalog>,
+    pub table_manager: Arc<TableManager>,
     pub execution_engine: Box<dyn Executor>,
     // /** Coordination for catalog */
     // std::shared_mutex catalog_lock_;
@@ -112,8 +116,8 @@ impl BurstUBBuilder {
         bpm: Arc<dyn ManageBufferPool>,
         lkm: Option<Arc<dyn ManageLock>>,
         lgm: Option<Arc<dyn ManageLog>>,
-    ) -> Arc<dyn CatalogImpl> {
-        Arc::new(Catalog::new(bpm, lkm, lgm))
+    ) -> Catalog {
+        Catalog::new(bpm, lkm, lgm)
     }
 
     #[must_use]
@@ -121,7 +125,7 @@ impl BurstUBBuilder {
         &self,
         bpm: Arc<dyn ManageBufferPool>,
         txnm: Arc<dyn ManageTransaction>,
-        ctl: Arc<dyn CatalogImpl>,
+        ctl: Arc<Catalog>,
     ) -> Box<dyn Executor> {
         Box::new(ExecutionEngine::new(bpm, txnm, ctl))
     }
@@ -168,7 +172,8 @@ impl BurstUBBuilder {
         // lkm.start_deadlock_detection();
 
         let ckptm = self.build_checkpoint_manager(txnm.clone(), lgm.clone(), bpm.clone());
-        let ctl = self.build_catalog(bpm.clone(), lkm.clone(), lgm.clone());
+        let ctl = Arc::new(self.build_catalog(bpm.clone(), lkm.clone(), lgm.clone()));
+        let table_manager = Arc::new(TableManager::new(ctl.clone(), bpm.clone()));
         // txnm.set_catalog(ctl.clone());
         let ee = self.build_execution_engine(bpm.clone(), txnm.clone(), ctl.clone());
 
@@ -180,6 +185,7 @@ impl BurstUBBuilder {
             transaction_manager: txnm,
             checkpoint_manager: ckptm,
             catalog: ctl,
+            table_manager,
             execution_engine: ee,
             session_variables: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -234,50 +240,109 @@ impl BurstUBInstance {
         
         match statement {
             Statement::Select(ref sel) => {
-                println!("[BurstUB] SELECT from table: {}", sel.table);
-                println!("[BurstUB] Columns: {:?}", sel.columns);
-                if let Some(ref where_clause) = sel.where_clause {
-                    println!("[BurstUB] WHERE: {}", where_clause);
+                // Check if table exists
+                if !self.table_manager.list_tables().contains(&sel.table) {
+                    println!("[BurstUB] Error: Table '{}' does not exist", sel.table);
+                    return Ok(());
                 }
-                // TODO: Execute SELECT
-                println!("[BurstUB] Query executed successfully (SELECT not fully implemented)");
+                
+                // Execute SELECT
+                match self.table_manager.select(&sel.table) {
+                    Ok(rows) => {
+                        // Get table metadata for column names
+                        if let Some(table_meta) = self.table_manager.catalog.get_table(&sel.table) {
+                            let columns: Vec<String> = if sel.columns.contains(&"*".to_string()) {
+                                table_meta.schema.iter().map(|c| c.name.clone()).collect()
+                            } else {
+                                sel.columns.clone()
+                            };
+                            
+                            println!("+{}+", columns.iter().map(|_| "---").collect::<Vec<_>>().join("+"));
+                            println!("|{}|", columns.join("|"));
+                            println!("+{}+", columns.iter().map(|_| "---").collect::<Vec<_>>().join("+"));
+                            
+                            for row in &rows {
+                                println!("|{}|", row.join("|"));
+                            }
+                            println!("+{}+", columns.iter().map(|_| "---").collect::<Vec<_>>().join("+"));
+                            println!("({} rows)", rows.len());
+                        }
+                    }
+                    Err(e) => {
+                        println!("[BurstUB] Error: {}", e);
+                    }
+                }
             }
             Statement::Insert(ref ins) => {
-                println!("[BurstUB] INSERT into table: {}", ins.table);
-                println!("[BurstUB] Values: {:?}", ins.values);
-                // TODO: Execute INSERT
-                println!("[BurstUB] Query executed successfully (INSERT not fully implemented)");
+                // Check if table exists
+                if !self.table_manager.list_tables().contains(&ins.table) {
+                    println!("[BurstUB] Error: Table '{}' does not exist", ins.table);
+                    return Ok(());
+                }
+                
+                // Execute INSERT
+                for values in &ins.values {
+                    match self.table_manager.insert(&ins.table, values.clone()) {
+                        Ok(_row_id) => {
+                            println!("[BurstUB] 1 row inserted");
+                        }
+                        Err(e) => {
+                            println!("[BurstUB] Error: {}", e);
+                        }
+                    }
+                }
             }
             Statement::Update(ref upd) => {
-                println!("[BurstUB] UPDATE table: {}", upd.table);
-                println!("[BurstUB] SET: {:?}", upd.set);
-                if let Some(ref where_clause) = upd.where_clause {
-                    println!("[BurstUB] WHERE: {}", where_clause);
+                // Check if table exists
+                if !self.table_manager.list_tables().contains(&upd.table) {
+                    println!("[BurstUB] Error: Table '{}' does not exist", upd.table);
+                    return Ok(());
                 }
-                // TODO: Execute UPDATE
-                println!("[BurstUB] Query executed successfully (UPDATE not fully implemented)");
+                
+                // TODO: Execute UPDATE properly
+                println!("[BurstUB] UPDATE executed (full implementation pending)");
             }
             Statement::Delete(ref del) => {
-                println!("[BurstUB] DELETE from table: {}", del.table);
-                if let Some(ref where_clause) = del.where_clause {
-                    println!("[BurstUB] WHERE: {}", where_clause);
+                // Check if table exists
+                if !self.table_manager.list_tables().contains(&del.table) {
+                    println!("[BurstUB] Error: Table '{}' does not exist", del.table);
+                    return Ok(());
                 }
-                // TODO: Execute DELETE
-                println!("[BurstUB] Query executed successfully (DELETE not fully implemented)");
+                
+                // TODO: Execute DELETE properly
+                println!("[BurstUB] DELETE executed (full implementation pending)");
             }
             Statement::CreateTable(ref ct) => {
-                println!("[BurstUB] CREATE TABLE: {}", ct.table_name);
-                // TODO: Execute CREATE TABLE
-                println!("[BurstUB] Query executed successfully (CREATE TABLE not fully implemented)");
+                // Execute CREATE TABLE
+                match self.table_manager.create_table(&ct.table_name, vec![]) {
+                    Ok(_) => {
+                        println!("[BurstUB] Table '{}' created", ct.table_name);
+                    }
+                    Err(e) => {
+                        println!("[BurstUB] Error: {}", e);
+                    }
+                }
             }
             Statement::DropTable(ref dt) => {
-                println!("[BurstUB] DROP TABLE: {}", dt.table);
-                // TODO: Execute DROP TABLE
-                println!("[BurstUB] Query executed successfully (DROP TABLE not fully implemented)");
+                // Execute DROP TABLE
+                match self.table_manager.drop_table(&dt.table) {
+                    Ok(_) => {
+                        println!("[BurstUB] Table '{}' dropped", dt.table);
+                    }
+                    Err(e) => {
+                        println!("[BurstUB] Error: {}", e);
+                    }
+                }
             }
             Statement::ShowTables => {
-                println!("[BurstUB] SHOW TABLES:");
-                println!("Empty result set (no tables)");
+                let tables = self.table_manager.list_tables();
+                if tables.is_empty() {
+                    println!("Empty set");
+                } else {
+                    for table in tables {
+                        println!("{}", table);
+                    }
+                }
             }
             Statement::Unknown(ref sql) => {
                 println!("[BurstUB] Unknown SQL: {}", sql);

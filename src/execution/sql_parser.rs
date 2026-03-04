@@ -126,7 +126,7 @@ impl SqlParser {
         };
         
         // Extract table
-        let table = if query.to_uppercase().contains(" FROM ") {
+        let mut table = if query.to_uppercase().contains(" FROM ") {
             let from_pos = query.to_uppercase().find(" FROM ").unwrap();
             let rest = &query[from_pos + 6..];
             let where_pos = rest.to_uppercase().find(" WHERE ").unwrap_or(rest.len());
@@ -134,6 +134,11 @@ impl SqlParser {
         } else {
             String::new()
         };
+        // Remove trailing semicolon
+        while table.ends_with(';') || table.ends_with(')') || table.ends_with(',') {
+            table.pop();
+        }
+        table = table.trim().to_string();
         
         // Extract WHERE clause
         let where_clause = if query.to_uppercase().contains(" WHERE ") {
@@ -248,7 +253,12 @@ impl SqlParser {
         let name_start = query.to_uppercase().find("TABLE ").unwrap() + 6;
         let paren_start = query.find('(').unwrap_or(query.len());
         
-        let table_name = query[name_start..paren_start].trim().to_string();
+        let mut table_name = query[name_start..paren_start].trim().to_string();
+        // Remove trailing semicolon and other punctuation
+        while table_name.ends_with(';') || table_name.ends_with(')') {
+            table_name.pop();
+        }
+        table_name = table_name.trim().to_string();
         
         Statement::CreateTable(CreateTableStatement {
             table_name,
