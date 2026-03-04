@@ -219,23 +219,50 @@ impl BurstUBInstance {
         check_options: Option<Arc<CheckOptions>>,
     ) -> Result<()> {
         println!("Executing SQL query: {}", query);
-        unimplemented!();
-        let is_local_txn = self.transaction_manager.as_ref().current_txn().is_some();
-        // let txn = if is_local_txn {
-        //     self.transaction_manager.as_ref().current_txn().unwrap()
-        // } else {
-        //     self.transaction_manager.as_ref().begin()
-        // };
-        // let mut res = self.execute_sql_txn(query, writer, txn, check_options);
-        // if !is_local_txn && self.transaction_manager.commit(txn).is_err() {
-        //     res = Err(Error::new(ErrorKind::Other, "failed to commit txn"));
-        // }
-
-        // if res.is_err() {
-        // self.transaction_manager.abort_txn(txn);
-        // current_txn_ = nullptr;
-        // }
-        // res
+        
+        let query = query.trim();
+        
+        // Handle meta commands
+        if query.starts_with('\\') {
+            return self.execute_meta_command(query, writer);
+        }
+        
+        // Basic SQL parsing - just acknowledge the query for now
+        // Full implementation would parse and execute the query
+        println!("[BurstUB] Query received: {}", query);
+        println!("[BurstUB] Buffer Pool Size: {}", self.buffer_pool_manager.get_size());
+        
+        Ok(())
+    }
+    
+    fn execute_meta_command(&self, query: &str, writer: &dyn ResultWriter) -> Result<()> {
+        match query {
+            "\\help" => {
+                println!("BurstUB Shell Commands:");
+                println!("  \\help     - Show this help message");
+                println!("  \\quit     - Quit the shell");
+                println!("  \\exit     - Exit the shell");
+                println!("  \\tables   - List all tables");
+                println!("  \\version  - Show version info");
+                Ok(())
+            }
+            "\\quit" | "\\exit" => {
+                std::process::exit(0);
+            }
+            "\\tables" => {
+                println!("Tables: (none)");
+                Ok(())
+            }
+            "\\version" => {
+                println!("BurstUB v0.1.0");
+                println!("A Rust implementation of CMU 15445");
+                Ok(())
+            }
+            _ => {
+                println!("Unknown command: {}", query);
+                Ok(())
+            }
+        }
     }
 
     pub fn execute_sql_txn(
@@ -263,7 +290,8 @@ impl seal::Seal for FortTableWriter {}
 
 impl ResultWriter for FortTableWriter {
     fn write_result(&self) {
-        unimplemented!()
+        // Placeholder - just print a message
+        println!("[Result written]");
     }
 }
 
