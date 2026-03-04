@@ -52,7 +52,7 @@ pub struct DeleteStatement {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateTableStatement {
     pub table_name: String,
-    pub columns: Vec<ColumnDefinition>,
+    pub columns: Vec<(String, String)>,  // (name, type)
 }
 
 /// Column definition
@@ -176,7 +176,40 @@ impl SqlParser {
             let vals_start = query.find('(').unwrap_or(values_pos);
             let vals_end = query.rfind(')').unwrap_or(query.len());
             let vals = &query[vals_start+1..vals_end];
-            vals.split(',').map(|s| s.trim().trim_matches('\'').to_string()).collect()
+            // Split by comma and properly handle quoted strings
+            let mut result = Vec::new();
+            let mut current = String::new();
+            let mut in_quotes = false;
+            let mut paren_depth = 0;
+            
+            for c in vals.chars() {
+                match c {
+                    '\'' => {
+                        in_quotes = !in_quotes;
+                        current.push(c);
+                    }
+                    '(' => {
+                        paren_depth += 1;
+                        current.push(c);
+                    }
+                    ')' => {
+                        if paren_depth > 0 {
+                            paren_depth -= 1;
+                            current.push(c);
+                        }
+                    }
+                    ',' if !in_quotes && paren_depth == 0 => {
+                        result.push(current.trim().trim_matches(|c| c == '\'' || c == ';').to_string());
+                        current = String::new();
+                    }
+                    _ => current.push(c),
+                }
+            }
+            // Push last value
+            if !current.is_empty() {
+                result.push(current.trim().trim_matches(|c| c == '\'' || c == ';').to_string());
+            }
+            result
         } else {
             vec![]
         };
@@ -199,17 +232,27 @@ impl SqlParser {
         let table = query[7..set_pos].trim().to_string();
         
         let set_str = &query[set_pos + 5..where_pos];
-        let set: Vec<(String, String)> = set_str
-            .split(',')
-            .map(|s| {
-                let parts: Vec<&str> = s.split('=').collect();
-                if parts.len() == 2 {
-                    (parts[0].trim().to_string(), parts[1].trim().trim_matches('\'').to_string())
-                } else {
-                    (String::new(), String::new())
+        // Properly parse values with quotes
+        let mut set = Vec::new();
+        let mut current = String::new();
+        let mut in_quotes = false;
+        
+        for s in set_str.split(',') {
+            let part = s.trim();
+            let parts: Vec<&str> = part.split('=').collect();
+            if parts.len() == 2 {
+                let col = parts[0].trim().to_string();
+                let mut val = parts[1].trim().to_string();
+                // Remove leading/trailing quotes and semicolons
+                while val.starts_with('\'') || val.starts_with('"') {
+                    val = val[1..].to_string();
                 }
-            })
-            .collect();
+                while val.ends_with('\'') || val.ends_with('"') || val.ends_with(';') {
+                    val = val[..val.len()-1].to_string();
+                }
+                set.push((col, val));
+            }
+        }
         
         let where_clause = if where_pos < query.len() {
             Some(query[where_pos + 7..].trim().to_string())
@@ -232,7 +275,12 @@ impl SqlParser {
         let from_pos = query_upper.find(" FROM ").unwrap_or(0);
         let where_pos = query_upper.find(" WHERE ").unwrap_or(query.len());
         
-        let table = query[from_pos + 6..where_pos].trim().to_string();
+        let mut table = query[from_pos + 6..where_pos].trim().to_string();
+        // Remove trailing semicolon
+        while table.ends_with(';') || table.ends_with(')') {
+            table.pop();
+        }
+        table = table.trim().to_string();
         
         let where_clause = if where_pos < query.len() {
             Some(query[where_pos + 7..].trim().to_string())
@@ -260,9 +308,31 @@ impl SqlParser {
         }
         table_name = table_name.trim().to_string();
         
+        // Parse columns if present
+        let mut columns = vec![];
+        if paren_start < query.len() {
+            let paren_end = query.rfind(')').unwrap_or(query.len());
+            let cols_str = &query[paren_start + 1..paren_end];
+            
+            for col_def in cols_str.split(',') {
+                let col_def = col_def.trim();
+                if !col_def.is_empty() {
+                    // Parse "name TYPE" format
+                    let parts: Vec<&str> = col_def.split_whitespace().collect();
+                    if parts.len() >= 2 {
+                        let col_name = parts[0].to_string();
+                        let col_type = parts[1..].join(" ");
+                        columns.push((col_name, col_type));
+                    } else if parts.len() == 1 {
+                        columns.push((parts[0].to_string(), "VARCHAR".to_string()));
+                    }
+                }
+            }
+        }
+        
         Statement::CreateTable(CreateTableStatement {
             table_name,
-            columns: vec![],
+            columns,
         })
     }
 
@@ -272,7 +342,12 @@ impl SqlParser {
         // DROP TABLE name
         let name_start = query.to_uppercase().find("TABLE ").unwrap() + 5;
         
-        let table = query[name_start..].trim().to_string();
+        let mut table = query[name_start..].trim().to_string();
+        // Remove trailing semicolon
+        while table.ends_with(';') || table.ends_with(')') {
+            table.pop();
+        }
+        table = table.trim().to_string();
         
         Statement::DropTable(DropTableStatement { table })
     }

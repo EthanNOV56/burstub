@@ -6,7 +6,7 @@ use crate::buffer::buffer_pool_manager::{BufferPoolManager, ManageBufferPool};
 use crate::catalog::catalog::{Catalog, DataType, TableMetadata};
 use crate::common::config::PageId;
 
-/// Table heap - stores table data in buffer pool pages
+/// Table heap - stores table data
 pub struct TableHeap {
     /// Buffer pool manager
     bpm: Arc<dyn ManageBufferPool>,
@@ -14,6 +14,8 @@ pub struct TableHeap {
     first_page_id: PageId,
     /// Table metadata
     metadata: TableMetadata,
+    /// In-memory row storage (for now)
+    rows: std::sync::Mutex<Vec<Vec<String>>>,
 }
 
 impl TableHeap {
@@ -26,27 +28,42 @@ impl TableHeap {
             bpm,
             first_page_id,
             metadata,
+            rows: std::sync::Mutex::new(Vec::new()),
         })
     }
 
     /// Insert a tuple (row) into the table
     pub fn insert(&self, values: &[String]) -> Result<usize, String> {
-        // For simplicity, we'll just allocate a new page for each insert
-        // In a real implementation, this would use page slots
-        let page_id = self.bpm.new_page().map_err(|_e| "Buffer pool error")?;
+        let mut rows = self.rows.lock().unwrap();
+        let row_id = rows.len();
+        rows.push(values.to_vec());
         
-        Ok(page_id.0 as usize)
+        // Also allocate a page in buffer pool
+        let _page_id = self.bpm.new_page().map_err(|_e| "Buffer pool error")?;
+        
+        Ok(row_id)
     }
 
     /// Scan all tuples
     pub fn scan(&self) -> Result<Vec<Vec<String>>, String> {
-        // Placeholder: return empty result
-        Ok(Vec::new())
+        let rows = self.rows.lock().unwrap();
+        Ok(rows.clone())
+    }
+
+    /// Get row count
+    pub fn row_count(&self) -> usize {
+        let rows = self.rows.lock().unwrap();
+        rows.len()
     }
 
     /// Get first page ID
     pub fn get_first_page_id(&self) -> PageId {
         self.first_page_id
+    }
+    
+    /// Get all rows (mutable)
+    pub fn get_rows(&self) -> std::sync::MutexGuard<'_, Vec<Vec<String>>> {
+        self.rows.lock().unwrap()
     }
 }
 
@@ -125,6 +142,57 @@ impl TableManager {
         
         if let Some(heap) = heaps.get(table_name) {
             heap.scan()
+        } else {
+            Err(format!("Table '{}' not found", table_name))
+        }
+    }
+    
+    /// Update rows
+    pub fn update(&self, table_name: &str, column: &str, value: &str, where_clause: Option<&str>) -> Result<usize, String> {
+        let mut heaps = self.table_heaps.lock().unwrap();
+        
+        if let Some(heap) = heaps.get(table_name) {
+            let mut rows = heap.get_rows();
+            let mut updated = 0;
+            
+            // Find column index
+            let col_idx = heap.metadata.schema.iter()
+                .position(|c| c.name == column)
+                .ok_or_else(|| format!("Column '{}' not found", column))?;
+            
+            for row in rows.iter_mut() {
+                // Simple WHERE clause: column = value (only supports equality)
+                if where_clause.is_none() {
+                    // No WHERE clause - update all rows
+                    if col_idx < row.len() {
+                        row[col_idx] = value.to_string();
+                        updated += 1;
+                    }
+                }
+                // TODO: Parse WHERE clause properly
+            }
+            
+            Ok(updated)
+        } else {
+            Err(format!("Table '{}' not found", table_name))
+        }
+    }
+    
+    /// Delete rows
+    pub fn delete(&self, table_name: &str, where_clause: Option<&str>) -> Result<usize, String> {
+        let mut heaps = self.table_heaps.lock().unwrap();
+        
+        if let Some(heap) = heaps.get(table_name) {
+            let mut rows = heap.get_rows();
+            let original_len = rows.len();
+            
+            // For now, delete all rows if no WHERE clause
+            if where_clause.is_none() {
+                rows.clear();
+            }
+            // TODO: Parse WHERE clause
+            
+            Ok(original_len - rows.len())
         } else {
             Err(format!("Table '{}' not found", table_name))
         }

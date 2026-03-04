@@ -299,8 +299,21 @@ impl BurstUBInstance {
                     return Ok(());
                 }
                 
-                // TODO: Execute UPDATE properly
-                println!("[BurstUB] UPDATE executed (full implementation pending)");
+                // Execute UPDATE
+                if upd.set.len() == 1 {
+                    let (column, value) = &upd.set[0];
+                    let where_str = upd.where_clause.as_deref();
+                    match self.table_manager.update(&upd.table, column, value, where_str) {
+                        Ok(count) => {
+                            println!("[BurstUB] {} rows updated", count);
+                        }
+                        Err(e) => {
+                            println!("[BurstUB] Error: {}", e);
+                        }
+                    }
+                } else {
+                    println!("[BurstUB] Error: Multiple SET not supported yet");
+                }
             }
             Statement::Delete(ref del) => {
                 // Check if table exists
@@ -309,12 +322,20 @@ impl BurstUBInstance {
                     return Ok(());
                 }
                 
-                // TODO: Execute DELETE properly
-                println!("[BurstUB] DELETE executed (full implementation pending)");
+                // Execute DELETE
+                let where_str = del.where_clause.as_deref();
+                match self.table_manager.delete(&del.table, where_str) {
+                    Ok(count) => {
+                        println!("[BurstUB] {} rows deleted", count);
+                    }
+                    Err(e) => {
+                        println!("[BurstUB] Error: {}", e);
+                    }
+                }
             }
             Statement::CreateTable(ref ct) => {
                 // Execute CREATE TABLE
-                match self.table_manager.create_table(&ct.table_name, vec![]) {
+                match self.table_manager.create_table(&ct.table_name, ct.columns.clone()) {
                     Ok(_) => {
                         println!("[BurstUB] Table '{}' created", ct.table_name);
                     }
