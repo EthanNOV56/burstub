@@ -69,7 +69,7 @@ impl BurstUBBuilder {
         dm: Arc<dyn ManageDisk>,
         lgm: Option<Arc<dyn ManageLog>>,
     ) -> Arc<dyn ManageBufferPool> {
-        Arc::new(BufferPoolManager::new(self.bpm_size, None, dm, lgm))
+        Arc::new(BufferPoolManager::new_with_arc(self.bpm_size, None, dm, lgm))
     }
 
     #[must_use]

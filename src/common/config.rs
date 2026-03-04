@@ -23,12 +23,17 @@ pub const LOG_BUFFER_SIZE: usize = (BUFFER_POOL_SIZE + 1) * BURSTUB_PAGE_SIZE as
 pub const BUCKET_SIZE: usize = 50; // size of extendible hash bucket
 pub const LRUK_REPLACER_K: usize = 10; // backward k-distance for lru-k
 
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub struct FrameId(pub i32); // frame id type
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub struct PageId(pub i32); // page id type
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub struct TxnId(pub i64); // transaction id type
+#[derive(Clone, Copy, Debug)]
 pub struct Lsn(pub i32); // log sequence number type
+#[derive(Clone, Copy, Debug)]
 pub struct SlotOffset(pub usize); // slot offset type
+#[derive(Clone, Copy, Debug)]
 pub struct ObjId(pub u16); // object id type
 
 pub const TXN_START_ID: TxnId = TxnId(1 << 62); // first txn id
