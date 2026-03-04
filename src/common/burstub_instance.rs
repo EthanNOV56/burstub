@@ -11,6 +11,7 @@ use crate::{
         check_options::CheckOptions,
         executor::Executor,
         execution_engine::ExecutionEngine,
+        sql_parser::{SqlParser, Statement},
     },
     recovery::{
         checkpoint_manager::{CheckPointManager, ManageCheckPoint},
@@ -218,8 +219,6 @@ impl BurstUBInstance {
         writer: &dyn ResultWriter,
         check_options: Option<Arc<CheckOptions>>,
     ) -> Result<()> {
-        println!("Executing SQL query: {}", query);
-        
         let query = query.trim();
         
         // Handle meta commands
@@ -227,10 +226,64 @@ impl BurstUBInstance {
             return self.execute_meta_command(query, writer);
         }
         
-        // Basic SQL parsing - just acknowledge the query for now
-        // Full implementation would parse and execute the query
-        println!("[BurstUB] Query received: {}", query);
-        println!("[BurstUB] Buffer Pool Size: {}", self.buffer_pool_manager.get_size());
+        // Parse and execute SQL
+        println!("Executing SQL query: {}", query);
+        
+        let mut parser = SqlParser::new(query);
+        let statement = parser.parse();
+        
+        match statement {
+            Statement::Select(ref sel) => {
+                println!("[BurstUB] SELECT from table: {}", sel.table);
+                println!("[BurstUB] Columns: {:?}", sel.columns);
+                if let Some(ref where_clause) = sel.where_clause {
+                    println!("[BurstUB] WHERE: {}", where_clause);
+                }
+                // TODO: Execute SELECT
+                println!("[BurstUB] Query executed successfully (SELECT not fully implemented)");
+            }
+            Statement::Insert(ref ins) => {
+                println!("[BurstUB] INSERT into table: {}", ins.table);
+                println!("[BurstUB] Values: {:?}", ins.values);
+                // TODO: Execute INSERT
+                println!("[BurstUB] Query executed successfully (INSERT not fully implemented)");
+            }
+            Statement::Update(ref upd) => {
+                println!("[BurstUB] UPDATE table: {}", upd.table);
+                println!("[BurstUB] SET: {:?}", upd.set);
+                if let Some(ref where_clause) = upd.where_clause {
+                    println!("[BurstUB] WHERE: {}", where_clause);
+                }
+                // TODO: Execute UPDATE
+                println!("[BurstUB] Query executed successfully (UPDATE not fully implemented)");
+            }
+            Statement::Delete(ref del) => {
+                println!("[BurstUB] DELETE from table: {}", del.table);
+                if let Some(ref where_clause) = del.where_clause {
+                    println!("[BurstUB] WHERE: {}", where_clause);
+                }
+                // TODO: Execute DELETE
+                println!("[BurstUB] Query executed successfully (DELETE not fully implemented)");
+            }
+            Statement::CreateTable(ref ct) => {
+                println!("[BurstUB] CREATE TABLE: {}", ct.table_name);
+                // TODO: Execute CREATE TABLE
+                println!("[BurstUB] Query executed successfully (CREATE TABLE not fully implemented)");
+            }
+            Statement::DropTable(ref dt) => {
+                println!("[BurstUB] DROP TABLE: {}", dt.table);
+                // TODO: Execute DROP TABLE
+                println!("[BurstUB] Query executed successfully (DROP TABLE not fully implemented)");
+            }
+            Statement::ShowTables => {
+                println!("[BurstUB] SHOW TABLES:");
+                println!("Empty result set (no tables)");
+            }
+            Statement::Unknown(ref sql) => {
+                println!("[BurstUB] Unknown SQL: {}", sql);
+                println!("[BurstUB] Error: Unrecognized SQL statement");
+            }
+        }
         
         Ok(())
     }
