@@ -8,6 +8,7 @@ use crate::catalog::catalog::{Catalog, DataType, TableMetadata};
 use crate::common::config::{PageId, TxnId};
 use crate::concurrency::transaction::TransactionImpl;
 use crate::concurrency::lock_manager::ManageLock;
+use crate::recovery::simple_log_manager::SimpleLogManager;
 use crate::storage::table::{TableHeap as StorageTableHeap, Tuple, TupleMeta};
 use crate::common::rid::RID;
 
@@ -38,6 +39,8 @@ pub struct TableManager {
     bpm: Arc<dyn ManageBufferPool>,
     /// Lock manager (optional)
     lock_manager: Option<Arc<dyn ManageLock>>,
+    /// Log manager for WAL (optional)
+    log_manager: Option<Arc<SimpleLogManager>>,
     /// Table heaps (table_name -> TableHeap)
     table_heaps: std::sync::Mutex<HashMap<String, TableHeap>>,
     /// Tables created by each transaction (for rollback on abort)
@@ -52,10 +55,16 @@ impl TableManager {
             catalog,
             bpm,
             lock_manager: None,
+            log_manager: None,
             table_heaps: std::sync::Mutex::new(HashMap::new()),
             txn_created_tables: std::sync::Mutex::new(HashMap::new()),
             txn_dropped_tables: std::sync::Mutex::new(HashMap::new()),
         }
+    }
+    
+    /// Set the log manager for WAL
+    pub fn set_log_manager(&mut self, log_manager: Option<Arc<SimpleLogManager>>) {
+        self.log_manager = log_manager;
     }
     
     /// Set the lock manager for this table manager
@@ -230,6 +239,15 @@ impl TableManager {
             
             println!("[TableManager] insert_with_txn: transaction {} inserted row with RID {:?} in table '{}'", 
                      txn_id, rid, table_name);
+            
+            // Log insert to WAL if log manager is available
+            if let Some(log_manager) = &self.log_manager {
+                // Convert values to bytes for logging
+                let data = values_to_tuple_data(&values);
+                log_manager.log_insert(crate::common::config::TxnId(txn_id), rid.get_page_id(), data);
+                println!("[TableManager] Logged INSERT to WAL for transaction {} on page {}", 
+                         txn_id, rid.get_page_id().0);
+            }
             
             // Return RID as row identifier (page_id * 1000 + slot_id)
             Ok((rid.get_page_id().0 as usize * 1000) + rid.get_slot_id() as usize)
@@ -424,6 +442,17 @@ impl TableManager {
                         println!("[TableManager] update_multiple_with_txn: transaction {} updated row RID {:?} -> {:?} in table '{}'", 
                                  txn_id, rid, new_rid, table_name);
                         
+                        // Log update to WAL if log manager is available
+                        if let Some(log_manager) = &self.log_manager {
+                            // Record old data (from original tuple)
+                            let old_data = tuple.get_data().to_vec();
+                            // Record new data (updated values)
+                            let new_data = values_to_tuple_data(&current_values);
+                            log_manager.log_update(crate::common::config::TxnId(txn_id), rid.get_page_id(), old_data, new_data);
+                            println!("[TableManager] Logged UPDATE to WAL for transaction {} on page {}", 
+                                     txn_id, rid.get_page_id().0);
+                        }
+                        
                         updated_count += 1;
                     }
                 }
@@ -605,6 +634,15 @@ impl TableManager {
                         deleted_count += 1;
                         println!("[TableManager] delete_with_txn: transaction {} deleted row with RID {:?} in table '{}'", 
                                  txn_id, rid, table_name);
+                        
+                        // Log delete to WAL if log manager is available
+                        if let Some(log_manager) = &self.log_manager {
+                            // For now, use empty old_data. In a real implementation, we would fetch the tuple data
+                            let old_data = Vec::new(); // Placeholder
+                            log_manager.log_delete(crate::common::config::TxnId(txn_id), rid.get_page_id(), old_data);
+                            println!("[TableManager] Logged DELETE to WAL for transaction {} on page {}", 
+                                     txn_id, rid.get_page_id().0);
+                        }
                     }
                 }
             }

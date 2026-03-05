@@ -6,6 +6,7 @@ use crate::concurrency::{
     lock_manager::ManageLock,
     transaction::{IsolationLevel, Transaction, TransactionImpl, TransactionState},
 };
+use crate::recovery::simple_log_manager::SimpleLogManager;
 
 //TODO: consider refactoring
 // TransactionManager
@@ -24,6 +25,8 @@ pub struct TransactionManager {
     active_txns: RwLock<HashMap<TxnId, Arc<dyn TransactionImpl>>>,
     /// Lock manager (optional)
     lock_manager: Option<Arc<dyn ManageLock>>,
+    /// Log manager for WAL (optional)
+    log_manager: Option<Arc<SimpleLogManager>>,
 }
 
 impl ManageTransaction for TransactionManager {
@@ -66,6 +69,12 @@ impl ManageTransaction for TransactionManager {
         
         let transaction_arc: Arc<dyn TransactionImpl> = Arc::new(transaction);
         
+        // Log begin to WAL if log manager is available
+        if let Some(log_manager) = &self.log_manager {
+            log_manager.log_begin(txn_id);
+            println!("[TransactionManager] Logged BEGIN to WAL for transaction {}", txn_id.0);
+        }
+        
         // Store in active transactions map
         {
             let mut active_txns = self.active_txns.write().unwrap();
@@ -79,6 +88,12 @@ impl ManageTransaction for TransactionManager {
         let txn_id = txn.get_transaction_id();
         
         println!("[TransactionManager] Committing transaction {}", txn_id.0);
+        
+        // Log commit to WAL if log manager is available
+        if let Some(log_manager) = &self.log_manager {
+            log_manager.log_commit(txn_id);
+            println!("[TransactionManager] Logged COMMIT to WAL for transaction {}", txn_id.0);
+        }
         
         // Release locks if lock manager is available
         if let Some(lock_manager) = &self.lock_manager {
@@ -99,6 +114,12 @@ impl ManageTransaction for TransactionManager {
         let txn_id = txn.get_transaction_id();
         
         println!("[TransactionManager] Aborting transaction {}", txn_id.0);
+        
+        // Log abort to WAL if log manager is available
+        if let Some(log_manager) = &self.log_manager {
+            log_manager.log_abort(txn_id);
+            println!("[TransactionManager] Logged ABORT to WAL for transaction {}", txn_id.0);
+        }
         
         // Release locks if lock manager is available
         if let Some(lock_manager) = &self.lock_manager {
@@ -122,6 +143,19 @@ impl TransactionManager {
             next_txn_id: Mutex::new(TxnId(1000)), // Start from 1000 for readability
             active_txns: RwLock::new(HashMap::new()),
             lock_manager,
+            log_manager: None,
+        }
+    }
+    
+    pub fn new_with_log_manager(
+        lock_manager: Option<Arc<dyn ManageLock>>,
+        log_manager: Option<Arc<SimpleLogManager>>,
+    ) -> Self {
+        Self {
+            next_txn_id: Mutex::new(TxnId(1000)),
+            active_txns: RwLock::new(HashMap::new()),
+            lock_manager,
+            log_manager,
         }
     }
     
