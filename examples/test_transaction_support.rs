@@ -70,21 +70,27 @@ fn main() -> Result<(), String> {
     let txn4 = txnm.begin(None); // Default isolation level
     println!("   Transaction {} started for table creation", txn4.get_transaction_id_human_readable());
     
-    // Create a table
+    // Create a table within transaction
     let columns = vec![
         ("id".to_string(), "INT".to_string()),
         ("name".to_string(), "TEXT".to_string()),
     ];
     
-    match table_manager.create_table("test_table", columns) {
+    match table_manager.create_table_with_txn("test_table", columns, Some(txn4.as_ref())) {
         Ok(_) => println!("   Table 'test_table' created successfully within transaction"),
         Err(e) => println!("   Failed to create table: {}", e),
     }
     
     // Commit the transaction
-    match txnm.commit(txn4) {
+    match txnm.commit(txn4.clone()) {
         Ok(_) => println!("   Transaction committed, table should be persisted"),
         Err(e) => println!("   Failed to commit transaction: {}", e),
+    }
+    
+    // Notify TableManager about transaction commit
+    match table_manager.commit_transaction(txn4.as_ref()) {
+        Ok(_) => println!("   TableManager notified of transaction commit"),
+        Err(e) => println!("   Failed to notify TableManager: {}", e),
     }
     
     // Verify table exists after commit
@@ -101,21 +107,27 @@ fn main() -> Result<(), String> {
     let txn5 = txnm.begin(None);
     println!("   Transaction {} started for abort test", txn5.get_transaction_id_human_readable());
     
-    // Try to create another table
+    // Try to create another table within transaction
     let columns2 = vec![
         ("id".to_string(), "INT".to_string()),
         ("value".to_string(), "TEXT".to_string()),
     ];
     
-    match table_manager.create_table("abort_table", columns2) {
+    match table_manager.create_table_with_txn("abort_table", columns2, Some(txn5.as_ref())) {
         Ok(_) => println!("   Table 'abort_table' created within transaction"),
         Err(e) => println!("   Failed to create table: {}", e),
     }
     
     // Abort the transaction
-    match txnm.abort(txn5) {
+    match txnm.abort(txn5.clone()) {
         Ok(_) => println!("   Transaction aborted successfully"),
         Err(e) => println!("   Failed to abort transaction: {}", e),
+    }
+    
+    // Notify TableManager about transaction abort (rollback)
+    match table_manager.abort_transaction(txn5.as_ref()) {
+        Ok(_) => println!("   TableManager notified of transaction abort (rollback initiated)"),
+        Err(e) => println!("   Failed to notify TableManager: {}", e),
     }
     
     // Verify table does NOT exist after abort

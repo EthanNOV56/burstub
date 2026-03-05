@@ -1,10 +1,12 @@
 //! Table storage using Buffer Pool
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::buffer::buffer_pool_manager::{BufferPoolManager, ManageBufferPool};
 use crate::catalog::catalog::{Catalog, DataType, TableMetadata};
-use crate::common::config::PageId;
+use crate::common::config::{PageId, TxnId};
+use crate::concurrency::transaction::TransactionImpl;
 use crate::storage::table::{TableHeap as StorageTableHeap, Tuple, TupleMeta};
 use crate::common::rid::RID;
 
@@ -31,7 +33,11 @@ pub struct TableManager {
     pub catalog: Arc<Catalog>,
     bpm: Arc<dyn ManageBufferPool>,
     /// Table heaps (table_name -> TableHeap)
-    table_heaps: std::sync::Mutex<std::collections::HashMap<String, TableHeap>>,
+    table_heaps: std::sync::Mutex<HashMap<String, TableHeap>>,
+    /// Tables created by each transaction (for rollback on abort)
+    txn_created_tables: std::sync::Mutex<HashMap<TxnId, Vec<String>>>,
+    /// Tables dropped by each transaction (for rollback on abort)
+    txn_dropped_tables: std::sync::Mutex<HashMap<TxnId, Vec<String>>>,
 }
 
 impl TableManager {
@@ -39,15 +45,42 @@ impl TableManager {
         Self {
             catalog,
             bpm,
-            table_heaps: std::sync::Mutex::new(std::collections::HashMap::new()),
+            table_heaps: std::sync::Mutex::new(HashMap::new()),
+            txn_created_tables: std::sync::Mutex::new(HashMap::new()),
+            txn_dropped_tables: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
     /// Create a new table
     pub fn create_table(&self, name: &str, columns: Vec<(String, String)>) -> Result<(), String> {
+        self.create_table_with_txn(name, columns, None)
+    }
+    
+    /// Create a new table within a transaction
+    pub fn create_table_with_txn(&self, name: &str, columns: Vec<(String, String)>, txn: Option<&dyn TransactionImpl>) -> Result<(), String> {
         // Check if table already exists
         if self.catalog.table_exists(name) {
             return Err(format!("Table '{}' already exists", name));
+        }
+        
+        // If transaction is provided, check its state
+        if let Some(txn) = txn {
+            let state = txn.get_transaction_state();
+            match state {
+                crate::concurrency::transaction::TransactionState::Running => {
+                    // Transaction is active, proceed
+                }
+                crate::concurrency::transaction::TransactionState::Committed => {
+                    return Err(format!("Transaction {} already committed", txn.get_transaction_id_human_readable()));
+                }
+                crate::concurrency::transaction::TransactionState::Aborted => {
+                    return Err(format!("Transaction {} already aborted", txn.get_transaction_id_human_readable()));
+                }
+                crate::concurrency::transaction::TransactionState::Tainted => {
+                    // Tainted transactions may still proceed in some isolation levels
+                    // For now, allow it
+                }
+            }
         }
 
         // Convert columns to ColumnInfo
@@ -69,6 +102,14 @@ impl TableManager {
         
         let mut heaps = self.table_heaps.lock().unwrap();
         heaps.insert(name.to_string(), heap);
+        
+        // If transaction is provided, record this table creation for potential rollback
+        if let Some(txn) = txn {
+            let txn_id = txn.get_transaction_id();
+            let mut created_tables = self.txn_created_tables.lock().unwrap();
+            created_tables.entry(txn_id).or_insert_with(Vec::new).push(name.to_string());
+            println!("[TableManager] Recorded table '{}' creation for transaction {}", name, txn_id.0);
+        }
 
         Ok(())
     }
@@ -82,6 +123,51 @@ impl TableManager {
         let mut heaps = self.table_heaps.lock().unwrap();
         heaps.remove(name);
 
+        Ok(())
+    }
+    
+    /// Commit a transaction - make all changes permanent
+    pub fn commit_transaction(&self, txn: &dyn TransactionImpl) -> Result<(), String> {
+        let txn_id = txn.get_transaction_id();
+        
+        // Remove from created tables tracking
+        let mut created_tables = self.txn_created_tables.lock().unwrap();
+        created_tables.remove(&txn_id);
+        
+        // For dropped tables, we would also remove from tracking
+        let mut dropped_tables = self.txn_dropped_tables.lock().unwrap();
+        dropped_tables.remove(&txn_id);
+        
+        println!("[TableManager] Transaction {} committed, changes are now permanent", txn_id.0);
+        Ok(())
+    }
+    
+    /// Abort a transaction - rollback all changes
+    pub fn abort_transaction(&self, txn: &dyn TransactionImpl) -> Result<(), String> {
+        let txn_id = txn.get_transaction_id();
+        
+        // Rollback created tables
+        let mut created_tables = self.txn_created_tables.lock().unwrap();
+        if let Some(tables_to_drop) = created_tables.remove(&txn_id) {
+            println!("[TableManager] Rolling back {} tables created by transaction {}: {:?}", 
+                     tables_to_drop.len(), txn_id.0, tables_to_drop);
+            
+            for table_name in tables_to_drop {
+                // Drop the table from catalog and heaps
+                // Note: We ignore errors since the table might have been dropped by other operations
+                let _ = self.catalog.drop_table(&table_name);
+                let mut heaps = self.table_heaps.lock().unwrap();
+                heaps.remove(&table_name);
+                println!("[TableManager] Rolled back table '{}'", table_name);
+            }
+        }
+        
+        // For dropped tables, we would need to restore them
+        // This is more complex and not implemented yet
+        let mut dropped_tables = self.txn_dropped_tables.lock().unwrap();
+        dropped_tables.remove(&txn_id);
+        
+        println!("[TableManager] Transaction {} aborted, changes rolled back", txn_id.0);
         Ok(())
     }
 
