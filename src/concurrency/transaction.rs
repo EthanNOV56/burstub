@@ -4,9 +4,10 @@ use std::fmt::Display;
 use crate::common::config::TxnId;
 
 /// Transaction implementation trait
-pub trait TransactionImpl {
+pub trait TransactionImpl: std::any::Any + Send + Sync {
     fn get_transaction_state(&self) -> TransactionState;
     fn get_transaction_id_human_readable(&self) -> String;
+    fn get_transaction_id(&self) -> TxnId;
 }
 
 /// Transaction state
@@ -163,4 +164,10 @@ impl TransactionImpl for Transaction {
     fn get_transaction_id_human_readable(&self) -> String {
         format!("Txn({})", self.txn_id.0)
     }
+    
+    fn get_transaction_id(&self) -> TxnId {
+        self.txn_id
+    }
 }
+
+

@@ -1,43 +1,133 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, RwLock};
+
+use crate::common::config::TxnId;
 use crate::concurrency::{
     lock_manager::ManageLock,
-    transaction::{IsolationLevel, TransactionImpl},
+    transaction::{IsolationLevel, Transaction, TransactionImpl, TransactionState},
 };
-
-use std::sync::Arc;
 
 //TODO: consider refactoring
 // TransactionManager
 // TransactionManagerWithLock
 pub trait ManageTransaction: Send + Sync {
     fn current_txn(&self) -> Option<&Box<dyn TransactionImpl>>;
-    fn begin(&self, iso: Option<IsolationLevel>) -> Box<dyn TransactionImpl>;
+    fn begin(&self, iso: Option<IsolationLevel>) -> Arc<dyn TransactionImpl>;
+    fn commit(&self, txn: Arc<dyn TransactionImpl>) -> Result<(), String>;
+    fn abort(&self, txn: Arc<dyn TransactionImpl>) -> Result<(), String>;
 }
 
-pub struct TransactionManager;
+pub struct TransactionManager {
+    /// Next transaction ID
+    next_txn_id: Mutex<TxnId>,
+    /// Active transactions (txn_id -> Transaction)
+    active_txns: RwLock<HashMap<TxnId, Arc<dyn TransactionImpl>>>,
+    /// Lock manager (optional)
+    lock_manager: Option<Arc<dyn ManageLock>>,
+}
 
 impl ManageTransaction for TransactionManager {
     fn current_txn(&self) -> Option<&Box<dyn TransactionImpl>> {
+        // For simplicity, we'll just return None for now
+        // In a real implementation, this would use thread-local storage
         None
     }
 
-    fn begin(&self, iso: Option<IsolationLevel>) -> Box<dyn TransactionImpl> {
-        unimplemented!();
-        let iso = iso.unwrap_or(IsolationLevel::SnapshotIsolation);
-        // std::unique_lock<std::shared_mutex> l(txn_map_mutex_);
-        // auto txn_id = next_txn_id_++;
-        // auto txn = std::make_unique<Transaction>(txn_id, isolation_level);
-        // auto *txn_ref = txn.get();
-        // txn_map_.insert(std::make_pair(txn_id, std::move(txn)));
+    fn begin(&self, iso: Option<IsolationLevel>) -> Arc<dyn TransactionImpl> {
+        let isolation_level = iso.unwrap_or(IsolationLevel::SnapshotIsolation);
+        
+        // Generate new transaction ID
+        let txn_id = {
+            let mut next_id = self.next_txn_id.lock().unwrap();
+            let id = *next_id;
+            *next_id = TxnId(next_id.0 + 1);
+            id
+        };
+        
+        println!("[TransactionManager] Beginning transaction {} with isolation level: {:?}", 
+                 txn_id.0, isolation_level);
+        
+        // Create new transaction
+        let mut transaction = Transaction::new(txn_id);
+        transaction = transaction.with_isolation(isolation_level);
+        transaction.set_read_timestamp(std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_micros() as u64);
+        
+        let transaction_arc: Arc<dyn TransactionImpl> = Arc::new(transaction);
+        
+        // Store in active transactions map
+        {
+            let mut active_txns = self.active_txns.write().unwrap();
+            active_txns.insert(txn_id, transaction_arc.clone());
+        }
+        
+        transaction_arc
+    }
 
-        // // TODO(fall2023): set the timestamps here. Watermark updated below.
+    fn commit(&self, txn: Arc<dyn TransactionImpl>) -> Result<(), String> {
+        let txn_id = txn.get_transaction_id();
+        
+        println!("[TransactionManager] Committing transaction {}", txn_id.0);
+        
+        // Release locks if lock manager is available
+        if let Some(lock_manager) = &self.lock_manager {
+            // TODO: Release all locks held by this transaction
+            // For now, just log that we would release locks
+            println!("[TransactionManager] Would release locks for transaction {}", txn_id.0);
+        }
+        
+        // Remove from active transactions
+        {
+            let mut active_txns = self.active_txns.write().unwrap();
+            active_txns.remove(&txn_id);
+        }
+        
+        Ok(())
+    }
 
-        // running_txns_.AddTxn(txn_ref->read_ts_);
-        // return txn_ref;
+    fn abort(&self, txn: Arc<dyn TransactionImpl>) -> Result<(), String> {
+        let txn_id = txn.get_transaction_id();
+        
+        println!("[TransactionManager] Aborting transaction {}", txn_id.0);
+        
+        // Release locks if lock manager is available
+        if let Some(lock_manager) = &self.lock_manager {
+            // TODO: Release all locks held by this transaction
+            println!("[TransactionManager] Would release locks for aborted transaction {}", txn_id.0);
+        }
+        
+        // Remove from active transactions
+        {
+            let mut active_txns = self.active_txns.write().unwrap();
+            active_txns.remove(&txn_id);
+        }
+        
+        Ok(())
     }
 }
 
 impl TransactionManager {
     pub fn new(lock_manager: Option<Arc<dyn ManageLock>>) -> Self {
-        Self
+        Self {
+            next_txn_id: Mutex::new(TxnId(1000)), // Start from 1000 for readability
+            active_txns: RwLock::new(HashMap::new()),
+            lock_manager,
+        }
+    }
+    
+    /// Get the number of active transactions
+    pub fn active_count(&self) -> usize {
+        let active_txns = self.active_txns.read().unwrap();
+        active_txns.len()
+    }
+    
+    /// Get all active transaction IDs
+    pub fn active_txn_ids(&self) -> Vec<TxnId> {
+        let active_txns = self.active_txns.read().unwrap();
+        active_txns.keys().cloned().collect()
     }
 }
+
+
