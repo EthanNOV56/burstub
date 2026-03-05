@@ -13,20 +13,20 @@ use tokio::sync::oneshot;
 type Page = [u8; BURSTUB_PAGE_SIZE as _];
 type ProtectedPage = RwLock<Page>;
 
+#[repr(C)]
 pub struct DiskManagerUnlimitedMemory {
     // bool latency_simulator_enabled_{false};
 
     // std::mutex latency_processor_mutex_;
+    flush_log_f: Box<Option<oneshot::Sender<()>>>,  // Box for better alignment control
+    data: Vec<Arc<ProtectedPage>>,
     recent_access: [PageId; 4],
     access_ptr: u64,
-
-    mtx: Mutex<()>,
-    thread_id_: Option<ThreadId>,
-    data: Vec<Arc<ProtectedPage>>,
     pages: usize,
     num_writes: usize,
     num_deletes: usize,
-    flush_log_f: Box<Option<oneshot::Sender<()>>>,
+    mtx: Mutex<()>,
+    thread_id_: Option<ThreadId>,
 }
 
 impl ManageDisk for DiskManagerUnlimitedMemory {
@@ -148,15 +148,23 @@ impl ManageDisk for DiskManagerUnlimitedMemory {
 impl DiskManagerUnlimitedMemory {
     pub fn new() -> Self {
         Self {
+            flush_log_f: Box::new(None),
+            data: Vec::new(),
             recent_access: [PageId(0); 4],
             access_ptr: 0,
-            mtx: Mutex::new(()),
-            thread_id_: None,
-            data: Vec::new(),
             pages: DEFAULT_DB_IO_SIZE,
             num_writes: 0,
             num_deletes: 0,
-            flush_log_f: Box::new(None),
+            mtx: Mutex::new(()),
+            thread_id_: None,
         }
+    }
+}
+
+impl Drop for DiskManagerUnlimitedMemory {
+    fn drop(&mut self) {
+        // Take the value out of the Box and drop it explicitly
+        // to control the drop order
+        let _ = std::mem::replace(&mut *self.flush_log_f, None);
     }
 }
