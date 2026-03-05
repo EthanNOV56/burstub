@@ -5,32 +5,84 @@
 use crate::common::config::PageId;
 use crate::common::rid::RID;
 
-/// Tuple metadata
+/// Tuple metadata for MVCC (Multi-Version Concurrency Control)
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TupleMeta {
-    /// Timestamp or transaction ID (simplified for now)
-    pub ts: i64,
-    /// Whether the tuple is marked as deleted
+    /// Transaction ID that created this tuple version
+    pub create_txn_id: i64,
+    /// Transaction ID that deleted this tuple version (INFINITE_TXN_ID if not deleted)
+    pub delete_txn_id: i64,
+    /// Whether the tuple is marked as deleted (cached flag for efficiency)
     pub is_deleted: bool,
 }
 
 impl TupleMeta {
-    /// Create new tuple metadata
-    pub fn new(ts: i64, is_deleted: bool) -> Self {
-        Self { ts, is_deleted }
+    /// Special transaction ID values
+    pub const INFINITE_TXN_ID: i64 = std::i64::MAX;
+    pub const INVALID_TXN_ID: i64 = -1;
+    
+    /// Create new tuple metadata with creation transaction ID
+    pub fn new(create_txn_id: i64) -> Self {
+        Self {
+            create_txn_id,
+            delete_txn_id: Self::INFINITE_TXN_ID,
+            is_deleted: false,
+        }
     }
     
-    /// Default tuple metadata (not deleted)
+    /// Create tuple metadata with both creation and deletion IDs
+    pub fn new_with_deletion(create_txn_id: i64, delete_txn_id: i64) -> Self {
+        Self {
+            create_txn_id,
+            delete_txn_id,
+            is_deleted: delete_txn_id != Self::INFINITE_TXN_ID,
+        }
+    }
+    
+    /// Default tuple metadata (not deleted, created by invalid transaction)
     pub fn default() -> Self {
         Self {
-            ts: 0,
+            create_txn_id: Self::INVALID_TXN_ID,
+            delete_txn_id: Self::INFINITE_TXN_ID,
             is_deleted: false,
         }
     }
     
     /// Size of tuple metadata in bytes
     pub fn size() -> usize {
-        16 // 8 bytes for ts + 1 byte for is_deleted + 7 bytes padding
+        24 // 8 bytes create_txn_id + 8 bytes delete_txn_id + 1 byte is_deleted + 7 bytes padding
+    }
+    
+    /// Mark the tuple as deleted by a transaction
+    pub fn mark_deleted(&mut self, delete_txn_id: i64) {
+        self.delete_txn_id = delete_txn_id;
+        self.is_deleted = true;
+    }
+    
+    /// Check if tuple is visible to a transaction with given ID and snapshot
+    pub fn is_visible_to(&self, txn_id: i64, snapshot: &[i64]) -> bool {
+        // Basic visibility rules for snapshot isolation:
+        // 1. Tuple was created by a transaction that committed before our snapshot
+        // 2. Tuple was not deleted by a transaction that committed before our snapshot
+        // 3. Tuple was not created by an active transaction in our snapshot
+        
+        // Check if created by an active transaction
+        if snapshot.contains(&self.create_txn_id) {
+            return false; // Created by active transaction, not visible
+        }
+        
+        // Check if deleted by a committed transaction
+        // A delete is committed if:
+        // - delete_txn_id is not in snapshot (transaction not active when we started)
+        // - AND delete_txn_id <= txn_id (transaction committed before we started)
+        let deleted_by_committed = !snapshot.contains(&self.delete_txn_id) && 
+                                   self.delete_txn_id <= txn_id &&
+                                   self.delete_txn_id != Self::INFINITE_TXN_ID;
+        
+        // Tuple is visible if:
+        // - Created by a committed transaction (create_txn_id <= txn_id)
+        // - AND not deleted by a committed transaction
+        self.create_txn_id <= txn_id && !deleted_by_committed
     }
 }
 
@@ -124,7 +176,8 @@ impl Tuple {
         let mut result = Vec::with_capacity(self.total_size());
         
         // Serialize metadata
-        result.extend_from_slice(&self.meta.ts.to_le_bytes());
+        result.extend_from_slice(&self.meta.create_txn_id.to_le_bytes());
+        result.extend_from_slice(&self.meta.delete_txn_id.to_le_bytes());
         result.push(if self.meta.is_deleted { 1 } else { 0 });
         result.extend_from_slice(&[0u8; 7]); // Padding
         
@@ -141,13 +194,21 @@ impl Tuple {
         }
         
         // Deserialize metadata
-        let ts = i64::from_le_bytes([
+        let create_txn_id = i64::from_le_bytes([
             bytes[0], bytes[1], bytes[2], bytes[3],
             bytes[4], bytes[5], bytes[6], bytes[7],
         ]);
-        let is_deleted = bytes[8] != 0;
+        let delete_txn_id = i64::from_le_bytes([
+            bytes[8], bytes[9], bytes[10], bytes[11],
+            bytes[12], bytes[13], bytes[14], bytes[15],
+        ]);
+        let is_deleted = bytes[16] != 0;
         
-        let meta = TupleMeta { ts, is_deleted };
+        let meta = TupleMeta {
+            create_txn_id,
+            delete_txn_id,
+            is_deleted,
+        };
         
         // Get data (rest of bytes after metadata)
         let data = bytes[TupleMeta::size()..].to_vec();
@@ -187,7 +248,7 @@ mod tests {
     fn test_tuple_creation() {
         let rid = RID::new(PageId(1), 5);
         let data = vec![1, 2, 3, 4, 5];
-        let meta = TupleMeta::new(123, false);
+        let meta = TupleMeta::new(123);
         
         let tuple = Tuple::new(rid, data.clone(), meta);
         
@@ -213,7 +274,7 @@ mod tests {
     fn test_tuple_serialization() {
         let rid = RID::new(PageId(2), 10);
         let data = vec![100, 101, 102];
-        let meta = TupleMeta::new(999, true);
+        let meta = TupleMeta::new_with_deletion(999, 999);
         
         let tuple = Tuple::new(rid, data, meta);
         let serialized = tuple.serialize();

@@ -8,7 +8,7 @@ use crate::buffer::buffer_pool_manager::{BufferPoolManager, ManageBufferPool};
 use crate::common::config::{PageId, INVALID_PAGE_ID};
 use crate::common::rid::RID;
 
-use super::tuple::Tuple;
+use super::tuple::{Tuple, TupleMeta};
 use super::table_page::TablePage;
 
 /// Table heap for storing tuples across multiple pages
@@ -164,6 +164,26 @@ impl TableHeap {
         } else {
             Err("Failed to insert tuple".to_string())
         }
+    }
+    
+    /// Insert a tuple with transaction ID for MVCC
+    /// 
+    /// # Arguments
+    /// * `tuple` - Tuple to insert (will have its metadata updated)
+    /// * `txn_id` - Transaction ID that creates this tuple
+    /// 
+    /// # Returns
+    /// * `RID` - Record ID if successful
+    pub fn insert_tuple_with_txn(&mut self, tuple: &mut Tuple, txn_id: i64) -> Result<RID, String> {
+        // Set tuple metadata for MVCC
+        let mut meta = tuple.get_meta();
+        meta.create_txn_id = txn_id;
+        meta.delete_txn_id = TupleMeta::INFINITE_TXN_ID;
+        meta.is_deleted = false;
+        tuple.set_meta(meta);
+        
+        // Use existing insertion logic
+        self.insert_tuple(tuple)
     }
     
     /// Try to insert a tuple into a specific page
@@ -341,7 +361,65 @@ impl TableHeap {
         Ok(success)
     }
     
-    /// Get all tuples in the table (scan)
+    /// Mark tuple as deleted with transaction ID for MVCC
+    /// 
+    /// # Arguments
+    /// * `rid` - Record ID of tuple to delete
+    /// * `txn_id` - Transaction ID that deletes this tuple
+    /// 
+    /// # Returns
+    /// * `bool` - True if successfully marked as deleted
+    pub fn mark_tuple_deleted_with_txn(&self, rid: RID, txn_id: i64) -> Result<bool, String> {
+        let page_id = rid.get_page_id();
+        let slot_id = rid.get_slot_id();
+        
+        // Fetch the page
+        let page = self.bpm.fetch_page(page_id)
+            .map_err(|e| format!("Failed to fetch page {}: {:?}", page_id.0, e))?
+            .ok_or_else(|| format!("Page {} not found", page_id.0))?;
+        
+        let data = page.get_data().to_vec();
+        let mut table_page = TablePage::from_data(page_id, data);
+        
+        // Get current tuple to check metadata
+        if let Some(tuple) = table_page.get_tuple(slot_id) {
+            let mut meta = tuple.get_meta();
+            
+            // Only mark if not already deleted
+            if !meta.is_deleted {
+                meta.mark_deleted(txn_id);
+                
+                // Update tuple metadata in page
+                if table_page.update_tuple_meta(slot_id, &meta) {
+                    // Write back the page using update_page
+                    let mut page_buffer = crate::buffer::page::Page::new(page_id);
+                    let page_data = table_page.get_data();
+                    let buffer_data = page_buffer.get_data_mut();
+                    if page_data.len() <= buffer_data.len() {
+                        buffer_data[..page_data.len()].copy_from_slice(page_data);
+                    } else {
+                        return Ok(false);
+                    }
+                    
+                    // Update the page in buffer pool
+                    self.bpm.update_page(page_id, page_buffer)
+                        .map_err(|e| format!("Failed to update page {}: {:?}", page_id.0, e))?;
+                    
+                    // Unpin the page (marked as dirty by update_page)
+                    self.bpm.unpin_page(page_id, true)
+                        .map_err(|e| format!("Failed to unpin page {}: {:?}", page_id.0, e))?;
+                    
+                    return Ok(true);
+                }
+            }
+        }
+        
+        // Unpin without marking dirty if no change
+        let _ = self.bpm.unpin_page(page_id, false);
+        Ok(false)
+    }
+    
+    /// Get all tuples in the table (scan) - returns all non-deleted tuples
     pub fn scan(&self) -> Result<Vec<Tuple>, String> {
         let mut result = Vec::new();
         let mut current_page_id = self.first_page_id;
@@ -397,6 +475,63 @@ impl TableHeap {
         
         println!("[DEBUG] Scan completed, found {} tuples total", result.len());
         Ok(result)
+    }
+    
+    /// Get all tuples including deleted ones (for internal MVCC use)
+    fn scan_all_tuples_including_deleted(&self) -> Result<Vec<Tuple>, String> {
+        let mut result = Vec::new();
+        let mut current_page_id = self.first_page_id;
+        let mut iteration = 0;
+        
+        while current_page_id.0 != INVALID_PAGE_ID as i32 {
+            iteration += 1;
+            
+            if iteration > 20 {
+                return Err("Scan infinite loop detected".to_string());
+            }
+            
+            // Fetch the page
+            let page = match self.bpm.fetch_page(current_page_id) {
+                Ok(Some(p)) => p,
+                Ok(None) => break, // Page not found, stop scanning
+                Err(e) => return Err(format!("Failed to fetch page {}: {:?}", current_page_id.0, e)),
+            };
+            
+            let data = page.get_data().to_vec();
+            let table_page = TablePage::from_data(current_page_id, data);
+            
+            // Get all tuples including deleted ones
+            let page_tuples = table_page.get_all_tuples_including_deleted();
+            result.extend(page_tuples);
+            
+            // Get next page ID before unpinning current page
+            let next_page_id = table_page.get_next_page_id();
+            
+            // Unpin the current page (not dirty since we only read)
+            let _ = self.bpm.unpin_page(current_page_id, false);
+            
+            // Move to next page
+            current_page_id = next_page_id;
+        }
+        
+        Ok(result)
+    }
+    
+    /// Get all tuples visible to a transaction (MVCC-aware scan)
+    /// 
+    /// # Arguments
+    /// * `txn_id` - Current transaction ID
+    /// * `snapshot` - List of active transaction IDs when this transaction started
+    /// 
+    /// # Returns
+    /// * `Vec<Tuple>` - Tuples visible to the transaction according to snapshot isolation rules
+    pub fn scan_with_txn(&self, txn_id: i64, snapshot: &[i64]) -> Result<Vec<Tuple>, String> {
+        let all_tuples = self.scan_all_tuples_including_deleted()?;
+        let visible_tuples = all_tuples
+            .into_iter()
+            .filter(|tuple| tuple.get_meta().is_visible_to(txn_id, snapshot))
+            .collect();
+        Ok(visible_tuples)
     }
     
     /// Get first page ID

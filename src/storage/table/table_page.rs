@@ -231,13 +231,17 @@ impl TablePage {
         
         // Update TupleMeta in the serialized data
         let start = offset as usize;
-        self.data[start..start + 8].copy_from_slice(&meta.ts.to_le_bytes());
-        self.data[start + 8] = if meta.is_deleted { 1 } else { 0 };
+        // Write create_txn_id (8 bytes)
+        self.data[start..start + 8].copy_from_slice(&meta.create_txn_id.to_le_bytes());
+        // Write delete_txn_id (8 bytes)
+        self.data[start + 8..start + 16].copy_from_slice(&meta.delete_txn_id.to_le_bytes());
+        // Write is_deleted flag (1 byte)
+        self.data[start + 16] = if meta.is_deleted { 1 } else { 0 };
         
         // If marking as deleted, update deleted count
         if meta.is_deleted {
             let was_deleted = {
-                let old_is_deleted = self.data[start + 8];
+                let old_is_deleted = self.data[start + 16];
                 old_is_deleted == 0 // Was not deleted before
             };
             
@@ -278,6 +282,19 @@ impl TablePage {
                 if !tuple.is_deleted() {
                     result.push(tuple);
                 }
+            }
+        }
+        
+        result
+    }
+    
+    /// Get all tuples including deleted ones (for MVCC visibility checking)
+    pub fn get_all_tuples_including_deleted(&self) -> Vec<Tuple> {
+        let mut result = Vec::new();
+        
+        for slot_index in 0..self.num_tuples {
+            if let Some(tuple) = self.get_tuple(slot_index) {
+                result.push(tuple);
             }
         }
         
@@ -341,7 +358,7 @@ mod tests {
         // Insert multiple tuples
         for i in 0..10 {
             let data = vec![i as u8; 100]; // 100 bytes each
-            let meta = TupleMeta::new(i as i64, false);
+            let meta = TupleMeta::new(i as i64);
             let tuple = Tuple::new(RID::invalid(), data, meta);
             
             let slot_id = page.insert_tuple(&tuple);
@@ -393,7 +410,7 @@ mod tests {
         let slot_id = page.insert_tuple(&tuple).unwrap();
         
         // Update metadata
-        let new_meta = TupleMeta::new(12345, true);
+        let new_meta = TupleMeta::new_with_deletion(12345, 12345);
         assert!(page.update_tuple_meta(slot_id, &new_meta));
         
         // Verify update
@@ -410,7 +427,12 @@ mod tests {
         // Insert 5 tuples, mark 2 as deleted
         for i in 0..5 {
             let data = vec![i as u8; 50];
-            let meta = TupleMeta::new(i as i64, i >= 3); // Last 2 are deleted
+            let create_txn_id = i as i64;
+            let meta = if i >= 3 {
+                TupleMeta::new_with_deletion(create_txn_id, create_txn_id)
+            } else {
+                TupleMeta::new(create_txn_id)
+            }; // Last 2 are deleted
             let tuple = Tuple::new(RID::invalid(), data, meta);
             page.insert_tuple(&tuple);
         }
@@ -437,7 +459,12 @@ mod tests {
         // Insert and delete some tuples
         for i in 0..5 {
             let data = vec![i as u8; 100];
-            let meta = TupleMeta::new(i as i64, i >= 2); // Last 3 are deleted
+            let create_txn_id = i as i64;
+            let meta = if i >= 2 {
+                TupleMeta::new_with_deletion(create_txn_id, create_txn_id)
+            } else {
+                TupleMeta::new(create_txn_id)
+            }; // Last 3 are deleted
             let tuple = Tuple::new(RID::invalid(), data, meta);
             page.insert_tuple(&tuple);
         }
