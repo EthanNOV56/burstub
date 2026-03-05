@@ -5,10 +5,12 @@ use crate::{
 
 use anyhow;
 use std::{
+    mem::ManuallyDrop,
     sync::{Arc, Mutex, RwLock},
     thread::ThreadId,
 };
 use tokio::sync::oneshot;
+
 
 type Page = [u8; BURSTUB_PAGE_SIZE as _];
 type ProtectedPage = RwLock<Page>;
@@ -18,7 +20,7 @@ pub struct DiskManagerUnlimitedMemory {
     // bool latency_simulator_enabled_{false};
 
     // std::mutex latency_processor_mutex_;
-    flush_log_f: Option<oneshot::Sender<()>>,
+    flush_log_f: ManuallyDrop<Option<oneshot::Sender<()>>>,  // Use ManuallyDrop to prevent tokio cleanup
     log_data: Mutex<Vec<u8>>,  // For storing log records
     data: Vec<Arc<ProtectedPage>>,
     recent_access: [PageId; 4],
@@ -29,7 +31,7 @@ pub struct DiskManagerUnlimitedMemory {
     mtx: Mutex<()>,
     thread_id_: Option<ThreadId>,
     // Padding to ensure 64-byte alignment
-    _padding: [u8; 48],  // Reduced from 56 to account for log_data field
+    _padding: [u8; 48],  // Back to original size since ManuallyDrop<Option<oneshot::Sender<()>>> same size as Option<oneshot::Sender<()>>
 }
 
 impl ManageDisk for DiskManagerUnlimitedMemory {
@@ -132,11 +134,11 @@ impl ManageDisk for DiskManagerUnlimitedMemory {
         Ok(())
     }
 
-    fn flush_log_f(&self) -> &Option<tokio::sync::oneshot::Sender<()>> {
+    fn flush_log_f(&self) -> &Option<oneshot::Sender<()>> {
         &self.flush_log_f
     }
 
-    fn flush_log_f_mut(&mut self) -> &mut Option<tokio::sync::oneshot::Sender<()>> {
+    fn flush_log_f_mut(&mut self) -> &mut Option<oneshot::Sender<()>> {
         &mut self.flush_log_f
     }
 
@@ -174,7 +176,7 @@ impl ManageDisk for DiskManagerUnlimitedMemory {
 impl DiskManagerUnlimitedMemory {
     pub fn new() -> Self {
         Self {
-            flush_log_f: None,
+            flush_log_f: ManuallyDrop::new(None),
             log_data: Mutex::new(Vec::new()),
             data: Vec::new(),
             recent_access: [PageId(0); 4],
