@@ -13,12 +13,12 @@ use tokio::sync::oneshot;
 type Page = [u8; BURSTUB_PAGE_SIZE as _];
 type ProtectedPage = RwLock<Page>;
 
-#[repr(C)]
+#[repr(C, align(64))]
 pub struct DiskManagerUnlimitedMemory {
     // bool latency_simulator_enabled_{false};
 
     // std::mutex latency_processor_mutex_;
-    flush_log_f: Box<Option<oneshot::Sender<()>>>,  // Box for better alignment control
+    flush_log_f: Option<oneshot::Sender<()>>,
     data: Vec<Arc<ProtectedPage>>,
     recent_access: [PageId; 4],
     access_ptr: u64,
@@ -27,6 +27,8 @@ pub struct DiskManagerUnlimitedMemory {
     num_deletes: usize,
     mtx: Mutex<()>,
     thread_id_: Option<ThreadId>,
+    // Padding to ensure 64-byte alignment
+    _padding: [u8; 56],
 }
 
 impl ManageDisk for DiskManagerUnlimitedMemory {
@@ -107,11 +109,11 @@ impl ManageDisk for DiskManagerUnlimitedMemory {
     }
 
     fn flush_log_f(&self) -> &Option<tokio::sync::oneshot::Sender<()>> {
-        &*self.flush_log_f
+        &self.flush_log_f
     }
 
     fn flush_log_f_mut(&mut self) -> &mut Option<tokio::sync::oneshot::Sender<()>> {
-        &mut *self.flush_log_f
+        &mut self.flush_log_f
     }
 
     fn get_flush_state(&self) -> bool {
@@ -148,7 +150,7 @@ impl ManageDisk for DiskManagerUnlimitedMemory {
 impl DiskManagerUnlimitedMemory {
     pub fn new() -> Self {
         Self {
-            flush_log_f: Box::new(None),
+            flush_log_f: None,
             data: Vec::new(),
             recent_access: [PageId(0); 4],
             access_ptr: 0,
@@ -157,14 +159,7 @@ impl DiskManagerUnlimitedMemory {
             num_deletes: 0,
             mtx: Mutex::new(()),
             thread_id_: None,
+            _padding: [0; 56],
         }
-    }
-}
-
-impl Drop for DiskManagerUnlimitedMemory {
-    fn drop(&mut self) {
-        // Take the value out of the Box and drop it explicitly
-        // to control the drop order
-        let _ = std::mem::replace(&mut *self.flush_log_f, None);
     }
 }
