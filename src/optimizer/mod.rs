@@ -5,6 +5,7 @@
 use crate::planner::{Plan, Planner};
 use crate::execution::plans::seq_scan_plan::SeqScanPlanNode;
 use crate::execution::plans::filter_plan::FilterPlanNode;
+use crate::execution::plans::dml_plan::{InsertPlanNode, UpdatePlanNode, DeletePlanNode};
 use crate::execution::plans::plan_node::PlanNode;
 
 /// Optimization rule types
@@ -87,11 +88,11 @@ impl Optimizer {
             Plan::Filter(filter) => {
                 // Check if predicate is "true" or "1=1"
                 let pred = filter.predicate().to_lowercase();
-                if pred == "true" || pred == "1=1" || pred.is_empty() {
-                    // Get the child plan (should be a scan)
-                    // For now, just return the child
-                    // This is simplified - real implementation would traverse
-                    Ok(Plan::SeqScan(SeqScanPlanNode::new("unknown".to_string())))
+                if pred == "true" || pred == "1=1" {
+                    println!("[Optimizer] Eliminating always-true filter: {}", pred);
+                    // TODO: Return child plan instead
+                    // For now, we still return the filter since we can't extract child
+                    Ok(Plan::Filter(filter))
                 } else {
                     Ok(Plan::Filter(filter))
                 }

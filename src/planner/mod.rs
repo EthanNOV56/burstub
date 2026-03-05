@@ -6,6 +6,7 @@ use crate::binder::{BoundStatement, BoundSelect, BoundInsert, BoundUpdate, Bound
 use crate::execution::plans::seq_scan_plan::SeqScanPlanNode;
 use crate::execution::plans::filter_plan::FilterPlanNode;
 use crate::execution::plans::dml_plan::{InsertPlanNode, UpdatePlanNode, DeletePlanNode};
+use crate::execution::plans::plan_node::{PlanNode, AbstractPlanNode};
 
 /// Plan node types for execution
 pub enum Plan {
@@ -112,5 +113,51 @@ impl Planner {
 impl Default for Planner {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Plan {
+    /// Convert Plan to Box<dyn PlanNode> for execution
+    pub fn to_plan_node(self) -> Box<dyn PlanNode> {
+        match self {
+            Plan::SeqScan(plan) => Box::new(plan),
+            Plan::Filter(plan) => Box::new(plan),
+            Plan::Insert(plan) => Box::new(plan),
+            Plan::Update(plan) => Box::new(plan),
+            Plan::Delete(plan) => Box::new(plan),
+            Plan::CreateTable => {
+                // Create a simple plan node for DDL operations
+                Box::new(AbstractPlanNode::new(
+                    crate::execution::types::PlanType::InitCheck,
+                    "CREATE_TABLE".to_string()
+                ))
+            }
+            Plan::DropTable => {
+                Box::new(AbstractPlanNode::new(
+                    crate::execution::types::PlanType::InitCheck,
+                    "DROP_TABLE".to_string()
+                ))
+            }
+            Plan::ShowTables => {
+                Box::new(AbstractPlanNode::new(
+                    crate::execution::types::PlanType::InitCheck,
+                    "SHOW_TABLES".to_string()
+                ))
+            }
+        }
+    }
+    
+    /// Get the plan type
+    pub fn plan_type(&self) -> crate::execution::types::PlanType {
+        match self {
+            Plan::SeqScan(_) => crate::execution::types::PlanType::SeqScan,
+            Plan::Filter(_) => crate::execution::types::PlanType::Filter,
+            Plan::Insert(_) => crate::execution::types::PlanType::Insert,
+            Plan::Update(_) => crate::execution::types::PlanType::Update,
+            Plan::Delete(_) => crate::execution::types::PlanType::Delete,
+            Plan::CreateTable => crate::execution::types::PlanType::InitCheck,
+            Plan::DropTable => crate::execution::types::PlanType::InitCheck,
+            Plan::ShowTables => crate::execution::types::PlanType::InitCheck,
+        }
     }
 }

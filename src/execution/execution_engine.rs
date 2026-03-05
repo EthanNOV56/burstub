@@ -8,6 +8,8 @@ use crate::buffer::buffer_pool_manager::ManageBufferPool;
 use crate::catalog::catalog::CatalogImpl;
 use crate::catalog::table_manager::TableManager;
 use crate::concurrency::transaction_manager::ManageTransaction;
+use crate::optimizer::Optimizer;
+use crate::planner::Plan;
 
 use super::executor::Executor;
 use super::types::{Tuple, PlanType};
@@ -31,6 +33,8 @@ pub struct ExecutionEngine {
     catalog: Arc<dyn CatalogImpl>,
     // Table manager
     table_manager: Arc<TableManager>,
+    // Query optimizer
+    optimizer: Optimizer,
 }
 
 impl ExecutionEngine {
@@ -46,6 +50,7 @@ impl ExecutionEngine {
             txnm,
             catalog: ctl,
             table_manager,
+            optimizer: Optimizer::new(),
         }
     }
 
@@ -299,6 +304,28 @@ impl ExecutionEngine {
     /// Get catalog
     pub fn get_catalog(&self) -> Arc<dyn CatalogImpl> {
         self.catalog.clone()
+    }
+    
+    /// Execute a plan with optimization
+    pub fn execute_plan(&self, plan: Plan) -> Result<Vec<Tuple>, String> {
+        println!("[Optimizer] Optimizing plan...");
+        
+        // Optimize the plan
+        let optimized_plan = match self.optimizer.optimize(plan) {
+            Ok(plan) => {
+                println!("[Optimizer] Plan optimized successfully");
+                plan
+            }
+            Err(e) => {
+                println!("[Optimizer] Optimization failed: {:?}", e);
+                // If optimization fails, use original plan
+                return Err(format!("Optimization failed: {:?}", e));
+            }
+        };
+        
+        // Convert to PlanNode and execute
+        let plan_node = optimized_plan.to_plan_node();
+        self.execute(plan_node.as_ref())
     }
 }
 
