@@ -7,8 +7,12 @@ use crate::buffer::buffer_pool_manager::{BufferPoolManager, ManageBufferPool};
 use crate::catalog::catalog::{Catalog, DataType, TableMetadata};
 use crate::common::config::{PageId, TxnId};
 use crate::concurrency::transaction::TransactionImpl;
+use crate::concurrency::lock_manager::ManageLock;
 use crate::storage::table::{TableHeap as StorageTableHeap, Tuple, TupleMeta};
 use crate::common::rid::RID;
+
+/// Special table ID used for table creation locks
+const TABLE_CREATION_LOCK_ID: i32 = -1;
 
 // Re-export the actual TableHeap from storage module
 pub type TableHeap = StorageTableHeap;
@@ -32,6 +36,8 @@ fn tuple_data_to_values(data: &[u8]) -> Vec<String> {
 pub struct TableManager {
     pub catalog: Arc<Catalog>,
     bpm: Arc<dyn ManageBufferPool>,
+    /// Lock manager (optional)
+    lock_manager: Option<Arc<dyn ManageLock>>,
     /// Table heaps (table_name -> TableHeap)
     table_heaps: std::sync::Mutex<HashMap<String, TableHeap>>,
     /// Tables created by each transaction (for rollback on abort)
@@ -45,10 +51,16 @@ impl TableManager {
         Self {
             catalog,
             bpm,
+            lock_manager: None,
             table_heaps: std::sync::Mutex::new(HashMap::new()),
             txn_created_tables: std::sync::Mutex::new(HashMap::new()),
             txn_dropped_tables: std::sync::Mutex::new(HashMap::new()),
         }
+    }
+    
+    /// Set the lock manager for this table manager
+    pub fn set_lock_manager(&mut self, lock_manager: Arc<dyn ManageLock>) {
+        self.lock_manager = Some(lock_manager);
     }
 
     /// Create a new table
@@ -64,7 +76,7 @@ impl TableManager {
         }
         
         // If transaction is provided, check its state
-        if let Some(txn) = txn {
+        let txn_id = if let Some(txn) = txn {
             let state = txn.get_transaction_state();
             match state {
                 crate::concurrency::transaction::TransactionState::Running => {
@@ -81,6 +93,19 @@ impl TableManager {
                     // For now, allow it
                 }
             }
+            Some(txn.get_transaction_id())
+        } else {
+            None
+        };
+
+        // If lock manager is available and we have a transaction, acquire table creation lock
+        if let (Some(lock_manager), Some(txn_id_val)) = (&self.lock_manager, txn_id) {
+            println!("[TableManager] Acquiring table creation lock for transaction {}", txn_id_val.0);
+            let lock_acquired = lock_manager.lock_exclusive(txn_id_val, TABLE_CREATION_LOCK_ID, None);
+            if !lock_acquired {
+                return Err(format!("Failed to acquire table creation lock for transaction {}", txn_id_val.0));
+            }
+            println!("[TableManager] Table creation lock acquired for transaction {}", txn_id_val.0);
         }
 
         // Convert columns to ColumnInfo
@@ -104,11 +129,10 @@ impl TableManager {
         heaps.insert(name.to_string(), heap);
         
         // If transaction is provided, record this table creation for potential rollback
-        if let Some(txn) = txn {
-            let txn_id = txn.get_transaction_id();
+        if let Some(txn_id_val) = txn_id {
             let mut created_tables = self.txn_created_tables.lock().unwrap();
-            created_tables.entry(txn_id).or_insert_with(Vec::new).push(name.to_string());
-            println!("[TableManager] Recorded table '{}' creation for transaction {}", name, txn_id.0);
+            created_tables.entry(txn_id_val).or_insert_with(Vec::new).push(name.to_string());
+            println!("[TableManager] Recorded table '{}' creation for transaction {}", name, txn_id_val.0);
         }
 
         Ok(())

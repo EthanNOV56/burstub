@@ -73,9 +73,8 @@ impl ManageTransaction for TransactionManager {
         
         // Release locks if lock manager is available
         if let Some(lock_manager) = &self.lock_manager {
-            // TODO: Release all locks held by this transaction
-            // For now, just log that we would release locks
-            println!("[TransactionManager] Would release locks for transaction {}", txn_id.0);
+            lock_manager.unlock_all(txn_id);
+            println!("[TransactionManager] Released all locks for transaction {}", txn_id.0);
         }
         
         // Remove from active transactions
@@ -94,8 +93,8 @@ impl ManageTransaction for TransactionManager {
         
         // Release locks if lock manager is available
         if let Some(lock_manager) = &self.lock_manager {
-            // TODO: Release all locks held by this transaction
-            println!("[TransactionManager] Would release locks for aborted transaction {}", txn_id.0);
+            lock_manager.unlock_all(txn_id);
+            println!("[TransactionManager] Released all locks for aborted transaction {}", txn_id.0);
         }
         
         // Remove from active transactions

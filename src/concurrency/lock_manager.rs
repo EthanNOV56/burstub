@@ -214,10 +214,11 @@ impl LockManager {
     pub fn unlock(&self, txn_id: TxnId, table_id: i32, rid: Option<PageId>) -> bool {
         let key = (table_id, rid);
         
-        let tables = self.lock_tables.lock().unwrap();
+        let mut tables = self.lock_tables.lock().unwrap();
         
         if let Some(queue) = tables.get(&key) {
             let mut queue_guard = queue.lock().unwrap();
+            let before_len = queue_guard.request_queue.len();
             
             // Remove the request from queue
             queue_guard.request_queue.retain(|req| {
@@ -225,8 +226,16 @@ impl LockManager {
                 r.txn_id != txn_id
             });
             
-            // Notify waiting transactions (simplified)
-            // queue_guard.cv.notify_all();
+            let after_len = queue_guard.request_queue.len();
+            
+            // If queue became empty, remove it
+            if after_len == 0 && before_len > 0 {
+                drop(queue_guard); // Release lock before removing from HashMap
+                tables.remove(&key);
+            } else {
+                // Notify waiting transactions (simplified)
+                // queue_guard.cv.notify_all();
+            }
             
             true
         } else {
@@ -237,14 +246,27 @@ impl LockManager {
     /// Unlock all locks for a transaction
     pub fn unlock_all(&self, txn_id: TxnId) {
         let mut tables = self.lock_tables.lock().unwrap();
+        let mut empty_keys = Vec::new();
         
-        for (_, queue) in tables.iter() {
+        for (key, queue) in tables.iter() {
             let mut queue_guard = queue.lock().unwrap();
+            let before_len = queue_guard.request_queue.len();
             queue_guard.request_queue.retain(|req| {
                 let r = req.lock().unwrap();
                 r.txn_id != txn_id
             });
+            let after_len = queue_guard.request_queue.len();
+            
+            // If queue became empty, mark for removal
+            if after_len == 0 && before_len > 0 {
+                empty_keys.push(key.clone());
+            }
             // queue_guard.cv.notify_all();
+        }
+        
+        // Remove empty queues
+        for key in empty_keys {
+            tables.remove(&key);
         }
     }
 
@@ -259,12 +281,40 @@ use crate::concurrency::transaction_manager::ManageTransaction;
 
 pub trait ManageLock: Send + Sync {
     fn set_transaction_manager(&mut self, txnm: std::sync::Weak<dyn ManageTransaction>);
+    
+    /// Acquire a shared lock
+    fn lock_shared(&self, txn_id: TxnId, table_id: i32, rid: Option<PageId>) -> bool;
+    
+    /// Acquire an exclusive lock
+    fn lock_exclusive(&self, txn_id: TxnId, table_id: i32, rid: Option<PageId>) -> bool;
+    
+    /// Release a specific lock
+    fn unlock(&self, txn_id: TxnId, table_id: i32, rid: Option<PageId>) -> bool;
+    
+    /// Release all locks for a transaction
+    fn unlock_all(&self, txn_id: TxnId);
 }
 
 impl ManageLock for LockManager {
     fn set_transaction_manager(&mut self, txnm: std::sync::Weak<dyn ManageTransaction>) {
         // This is a simplified version - full implementation would use the Weak reference
         self.txn_manager = None;
+    }
+    
+    fn lock_shared(&self, txn_id: TxnId, table_id: i32, rid: Option<PageId>) -> bool {
+        self.lock_shared(txn_id, table_id, rid)
+    }
+    
+    fn lock_exclusive(&self, txn_id: TxnId, table_id: i32, rid: Option<PageId>) -> bool {
+        self.lock_exclusive(txn_id, table_id, rid)
+    }
+    
+    fn unlock(&self, txn_id: TxnId, table_id: i32, rid: Option<PageId>) -> bool {
+        self.unlock(txn_id, table_id, rid)
+    }
+    
+    fn unlock_all(&self, txn_id: TxnId) {
+        self.unlock_all(txn_id)
     }
 }
 
