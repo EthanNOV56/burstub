@@ -8,6 +8,16 @@ pub trait TransactionImpl: std::any::Any + Send + Sync {
     fn get_transaction_state(&self) -> TransactionState;
     fn get_transaction_id_human_readable(&self) -> String;
     fn get_transaction_id(&self) -> TxnId;
+    
+    /// Get transaction snapshot for MVCC (default empty slice)
+    fn get_snapshot(&self) -> &[i64] {
+        &[]
+    }
+    
+    /// Get transaction ID as i64 for MVCC compatibility
+    fn get_txn_id_as_i64(&self) -> i64 {
+        self.get_transaction_id().0
+    }
 }
 
 /// Transaction state
@@ -60,6 +70,8 @@ pub struct Transaction {
     write_set: HashSet<(i32, i32)>,  // (table_id, rid)
     /// Read set for SI
     read_set: HashSet<(i32, i32)>,   // (table_id, rid)
+    /// Snapshot of active transaction IDs at transaction start (for MVCC)
+    snapshot: Vec<i64>,
 }
 
 impl Transaction {
@@ -73,6 +85,7 @@ impl Transaction {
             modified_tables: HashSet::new(),
             write_set: HashSet::new(),
             read_set: HashSet::new(),
+            snapshot: Vec::new(),
         }
     }
 
@@ -154,6 +167,21 @@ impl Transaction {
     pub fn get_read_set(&self) -> &HashSet<(i32, i32)> {
         &self.read_set
     }
+
+    /// Set transaction snapshot (list of active transaction IDs at start)
+    pub fn set_snapshot(&mut self, snapshot: Vec<i64>) {
+        self.snapshot = snapshot;
+    }
+
+    /// Get transaction snapshot
+    pub fn get_snapshot(&self) -> &[i64] {
+        &self.snapshot
+    }
+
+    /// Get transaction ID as i64 (for MVCC compatibility)
+    pub fn get_txn_id_as_i64(&self) -> i64 {
+        self.txn_id.0
+    }
 }
 
 impl TransactionImpl for Transaction {
@@ -167,6 +195,14 @@ impl TransactionImpl for Transaction {
     
     fn get_transaction_id(&self) -> TxnId {
         self.txn_id
+    }
+    
+    fn get_snapshot(&self) -> &[i64] {
+        &self.snapshot
+    }
+    
+    fn get_txn_id_as_i64(&self) -> i64 {
+        self.txn_id.0
     }
 }
 

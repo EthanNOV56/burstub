@@ -1,6 +1,6 @@
 use crate::{
     buffer::buffer_pool_manager::ManageBufferPool, concurrency::lock_manager::ManageLock,
-    recovery::log_manager::ManageLog,
+    recovery::simple_log_manager::ManageLog,
 };
 
 use std::collections::HashMap;

@@ -18,7 +18,7 @@ use crate::{
     },
     recovery::{
         checkpoint_manager::{CheckPointManager, ManageCheckPoint},
-        log_manager::{LogManager, ManageLog},
+        simple_log_manager::{SimpleLogManager, ManageLog},
     },
     storage::disk::{
         disk_manager::{DiskManager, ManageDisk},
@@ -79,9 +79,9 @@ impl BurstUBBuilder {
     }
 
     #[must_use]
-    fn build_log_manager(&self, dm: Arc<dyn ManageDisk>) -> Option<Arc<dyn ManageLog>> {
+    fn build_log_manager(&self, _dm: Arc<dyn ManageDisk>) -> Option<Arc<dyn ManageLog>> {
         if cfg!(feature = "checkpoint_manager") {
-            Some(Arc::new(LogManager::new(dm)))
+            Some(Arc::new(SimpleLogManager::new()))
         } else {
             None
         }

@@ -12,7 +12,7 @@ use crate::common::config::{
     FrameId, PageId, BURSTUB_PAGE_SIZE, INVALID_PAGE_ID,
     LRUK_REPLACER_K,
 };
-use crate::recovery::log_manager::ManageLog;
+use crate::recovery::simple_log_manager::ManageLog;
 use crate::storage::disk::disk_manager::ManageDisk;
 
 use super::frame::Frame;

@@ -19,6 +19,7 @@ pub struct DiskManagerUnlimitedMemory {
 
     // std::mutex latency_processor_mutex_;
     flush_log_f: Option<oneshot::Sender<()>>,
+    log_data: Mutex<Vec<u8>>,  // For storing log records
     data: Vec<Arc<ProtectedPage>>,
     recent_access: [PageId; 4],
     access_ptr: u64,
@@ -28,7 +29,7 @@ pub struct DiskManagerUnlimitedMemory {
     mtx: Mutex<()>,
     thread_id_: Option<ThreadId>,
     // Padding to ensure 64-byte alignment
-    _padding: [u8; 56],
+    _padding: [u8; 48],  // Reduced from 56 to account for log_data field
 }
 
 impl ManageDisk for DiskManagerUnlimitedMemory {
@@ -92,13 +93,36 @@ impl ManageDisk for DiskManagerUnlimitedMemory {
         Ok(())
     }
 
-    fn read_log(&mut self, _log_data: &mut [u8], _size: usize, _offset: usize) -> anyhow::Result<()> {
-        // Log not implemented for memory disk manager
+    fn read_log(&mut self, log_data: &mut [u8], size: usize, offset: usize) -> anyhow::Result<()> {
+        let log_buffer = self.log_data.lock().unwrap();
+        
+        if offset >= log_buffer.len() {
+            // End of log
+            return Err(anyhow::anyhow!("Read past end of log"));
+        }
+        
+        let bytes_to_read = std::cmp::min(size, log_buffer.len() - offset);
+        if bytes_to_read > log_data.len() {
+            return Err(anyhow::anyhow!("Output buffer too small"));
+        }
+        
+        log_data[..bytes_to_read].copy_from_slice(&log_buffer[offset..offset + bytes_to_read]);
+        
+        // Fill the rest with zeros if needed
+        if bytes_to_read < log_data.len() {
+            log_data[bytes_to_read..].fill(0);
+        }
+        
         Ok(())
     }
 
-    fn write_log(&mut self, _log_data: &[u8], _size: usize) -> anyhow::Result<()> {
-        // Log not implemented for memory disk manager
+    fn write_log(&mut self, log_data: &[u8], size: usize) -> anyhow::Result<()> {
+        let mut log_buffer = self.log_data.lock().unwrap();
+        
+        // Ensure we don't write more than size bytes (though size should equal log_data.len())
+        let bytes_to_write = std::cmp::min(size, log_data.len());
+        log_buffer.extend_from_slice(&log_data[..bytes_to_write]);
+        
         Ok(())
     }
 
@@ -151,6 +175,7 @@ impl DiskManagerUnlimitedMemory {
     pub fn new() -> Self {
         Self {
             flush_log_f: None,
+            log_data: Mutex::new(Vec::new()),
             data: Vec::new(),
             recent_access: [PageId(0); 4],
             access_ptr: 0,
@@ -159,7 +184,7 @@ impl DiskManagerUnlimitedMemory {
             num_deletes: 0,
             mtx: Mutex::new(()),
             thread_id_: None,
-            _padding: [0; 56],
+            _padding: [0; 48],
         }
     }
 }

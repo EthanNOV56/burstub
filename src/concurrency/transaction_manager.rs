@@ -47,6 +47,14 @@ impl ManageTransaction for TransactionManager {
         println!("[TransactionManager] Beginning transaction {} with isolation level: {:?}", 
                  txn_id.0, isolation_level);
         
+        // Create snapshot of currently active transactions (for MVCC)
+        let snapshot: Vec<i64> = {
+            let active_txns = self.active_txns.read().unwrap();
+            active_txns.keys().map(|id| id.0).collect()
+        };
+        
+        println!("[TransactionManager] Transaction {} snapshot: {:?}", txn_id.0, snapshot);
+        
         // Create new transaction
         let mut transaction = Transaction::new(txn_id);
         transaction = transaction.with_isolation(isolation_level);
@@ -54,6 +62,7 @@ impl ManageTransaction for TransactionManager {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_micros() as u64);
+        transaction.set_snapshot(snapshot);
         
         let transaction_arc: Arc<dyn TransactionImpl> = Arc::new(transaction);
         

@@ -214,6 +214,29 @@ impl TableManager {
             Err(format!("Table '{}' not found", table_name))
         }
     }
+    
+    /// Insert a row with transaction context (MVCC-aware)
+    pub fn insert_with_txn(&self, table_name: &str, values: Vec<String>, txn_id: i64) -> Result<usize, String> {
+        let mut heaps = self.table_heaps.lock().unwrap();
+        
+        if let Some(heap) = heaps.get_mut(table_name) {
+            // Convert string values to tuple data
+            let data = values_to_tuple_data(&values);
+            let mut tuple = Tuple::new_without_rid(data);
+            
+            // Insert tuple into table heap with transaction ID
+            let rid = heap.insert_tuple_with_txn(&mut tuple, txn_id)
+                .map_err(|e| format!("Failed to insert tuple with transaction {}: {}", txn_id, e))?;
+            
+            println!("[TableManager] insert_with_txn: transaction {} inserted row with RID {:?} in table '{}'", 
+                     txn_id, rid, table_name);
+            
+            // Return RID as row identifier (page_id * 1000 + slot_id)
+            Ok((rid.get_page_id().0 as usize * 1000) + rid.get_slot_id() as usize)
+        } else {
+            Err(format!("Table '{}' not found", table_name))
+        }
+    }
 
     /// Select all rows
     pub fn select(&self, table_name: &str) -> Result<Vec<Vec<String>>, String> {
@@ -236,10 +259,40 @@ impl TableManager {
         }
     }
     
+    /// Select all rows with transaction context (MVCC-aware)
+    pub fn select_with_txn(&self, table_name: &str, txn_id: i64, snapshot: &[i64]) -> Result<Vec<Vec<String>>, String> {
+        let heaps = self.table_heaps.lock().unwrap();
+        
+        if let Some(heap) = heaps.get(table_name) {
+            // Scan tuples from table heap with MVCC visibility check
+            let tuples = heap.scan_with_txn(txn_id, snapshot)
+                .map_err(|e| format!("Failed to scan table with transaction {}: {}", txn_id, e))?;
+            
+            // Convert tuples to string vectors
+            let rows: Vec<Vec<String>> = tuples
+                .into_iter()
+                .map(|tuple| tuple_data_to_values(tuple.get_data()))
+                .collect();
+            
+            println!("[TableManager] select_with_txn: transaction {} found {} visible rows in table '{}'", 
+                     txn_id, rows.len(), table_name);
+            Ok(rows)
+        } else {
+            Err(format!("Table '{}' not found", table_name))
+        }
+    }
+    
     /// Update rows (single column)
     pub fn update(&self, table_name: &str, column: &str, value: &str, where_clause: Option<&str>) -> Result<usize, String> {
         let updates = vec![(column.to_string(), value.to_string())];
         self.update_multiple(table_name, &updates, where_clause)
+    }
+    
+    /// Update rows (single column) with transaction context
+    pub fn update_with_txn(&self, table_name: &str, column: &str, value: &str, where_clause: Option<&str>, 
+                          txn_id: i64, snapshot: &[i64]) -> Result<usize, String> {
+        let updates = vec![(column.to_string(), value.to_string())];
+        self.update_multiple_with_txn(table_name, &updates, where_clause, txn_id, snapshot)
     }
     
     /// Update rows with multiple columns
@@ -298,6 +351,78 @@ impl TableManager {
                         // Insert new tuple
                         let _ = heap.insert_tuple(&mut new_tuple)
                             .map_err(|e| format!("Failed to insert updated tuple: {}", e))?;
+                        
+                        updated_count += 1;
+                    }
+                }
+            }
+            
+            Ok(updated_count)
+        } else {
+            Err(format!("Table '{}' not found", table_name))
+        }
+    }
+    
+    /// Update rows with multiple columns with transaction context (MVCC-aware)
+    pub fn update_multiple_with_txn(&self, table_name: &str, updates: &[(String, String)], where_clause: Option<&str>, 
+                                   txn_id: i64, snapshot: &[i64]) -> Result<usize, String> {
+        let mut heaps = self.table_heaps.lock().unwrap();
+        
+        if let Some(heap) = heaps.get_mut(table_name) {
+            // Get table metadata to find column indices
+            let table_meta = self.catalog.get_table(table_name)
+                .ok_or_else(|| format!("Table '{}' metadata not found", table_name))?;
+            
+            // Map column names to indices
+            let column_indices: Vec<usize> = updates.iter()
+                .map(|(col, _)| {
+                    table_meta.schema.iter()
+                        .position(|c| c.name == *col)
+                        .ok_or_else(|| format!("Column '{}' not found in table '{}'", col, table_name))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            
+            // Scan all tuples with MVCC visibility check
+            let tuples = heap.scan_with_txn(txn_id, snapshot)
+                .map_err(|e| format!("Failed to scan table for update with transaction {}: {}", txn_id, e))?;
+            
+            let mut updated_count = 0;
+            
+            for tuple in tuples {
+                // Check where clause if provided
+                let should_update = match where_clause {
+                    Some(predicate) => self.evaluate_predicate_with_schema(tuple.get_data(), predicate, table_name),
+                    None => true, // Update all rows if no where clause
+                };
+                
+                if should_update {
+                    let rid = tuple.get_rid();
+                    
+                    // Parse current values
+                    let mut current_values = tuple_data_to_values(tuple.get_data());
+                    
+                    // Update specified columns
+                    for (i, (_, value)) in updates.iter().enumerate() {
+                        let col_idx = column_indices[i];
+                        if col_idx < current_values.len() {
+                            current_values[col_idx] = value.to_string();
+                        }
+                    }
+                    
+                    // Delete old tuple with transaction ID
+                    if heap.mark_tuple_deleted_with_txn(rid, txn_id)
+                        .map_err(|e| format!("Failed to mark tuple deleted for update with transaction {}: {}", txn_id, e))? {
+                        
+                        // Insert new tuple with updated values and transaction ID
+                        let data = values_to_tuple_data(&current_values);
+                        let mut new_tuple = Tuple::new_without_rid(data);
+                        
+                        // Insert new tuple with transaction ID
+                        let new_rid = heap.insert_tuple_with_txn(&mut new_tuple, txn_id)
+                            .map_err(|e| format!("Failed to insert updated tuple with transaction {}: {}", txn_id, e))?;
+                        
+                        println!("[TableManager] update_multiple_with_txn: transaction {} updated row RID {:?} -> {:?} in table '{}'", 
+                                 txn_id, rid, new_rid, table_name);
                         
                         updated_count += 1;
                     }
@@ -442,6 +567,44 @@ impl TableManager {
                     if heap.mark_tuple_deleted(rid)
                         .map_err(|e| format!("Failed to mark tuple deleted: {}", e))? {
                         deleted_count += 1;
+                    }
+                }
+            }
+            
+            Ok(deleted_count)
+        } else {
+            Err(format!("Table '{}' not found", table_name))
+        }
+    }
+    
+    /// Delete rows with transaction context (MVCC-aware)
+    pub fn delete_with_txn(&self, table_name: &str, where_clause: Option<&str>, txn_id: i64, snapshot: &[i64]) -> Result<usize, String> {
+        let mut heaps = self.table_heaps.lock().unwrap();
+        
+        if let Some(heap) = heaps.get_mut(table_name) {
+            // Scan all tuples with MVCC visibility check
+            let tuples = heap.scan_with_txn(txn_id, snapshot)
+                .map_err(|e| format!("Failed to scan table for delete with transaction {}: {}", txn_id, e))?;
+            
+            let mut deleted_count = 0;
+            
+            for tuple in tuples {
+                // Check where clause if provided
+                let should_delete = match where_clause {
+                    Some(predicate) => {
+                        // Use schema-aware predicate evaluation
+                        self.evaluate_predicate_with_schema(tuple.get_data(), predicate, table_name)
+                    }
+                    None => true, // Delete all rows if no where clause
+                };
+                
+                if should_delete {
+                    let rid = tuple.get_rid();
+                    if heap.mark_tuple_deleted_with_txn(rid, txn_id)
+                        .map_err(|e| format!("Failed to mark tuple deleted with transaction {}: {}", txn_id, e))? {
+                        deleted_count += 1;
+                        println!("[TableManager] delete_with_txn: transaction {} deleted row with RID {:?} in table '{}'", 
+                                 txn_id, rid, table_name);
                     }
                 }
             }

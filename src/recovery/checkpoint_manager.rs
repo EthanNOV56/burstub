@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::buffer::buffer_pool_manager::ManageBufferPool;
 use crate::concurrency::transaction_manager::ManageTransaction;
-use crate::recovery::log_manager::ManageLog;
+use crate::recovery::simple_log_manager::ManageLog;
 
 /// Transaction table entry
 #[derive(Debug)]
