@@ -15,9 +15,11 @@ use super::executor::Executor;
 use super::types::{Tuple, PlanType};
 use super::plans::plan_node::PlanNode;
 use super::plans::seq_scan_plan::SeqScanPlanNode;
+use super::plans::index_scan_plan::IndexScanPlanNode;
 use super::plans::filter_plan::FilterPlanNode;
 use super::plans::dml_plan::{InsertPlanNode, UpdatePlanNode, DeletePlanNode};
 use super::executors::seq_scan_executor::SeqScanExecutor;
+use super::executors::index_scan_executor::IndexScanExecutor;
 use super::executors::insert_executor::InsertExecutor;
 use super::executors::filter_executor::FilterExecutor;
 use super::executors::delete_executor::DeleteExecutor;
@@ -62,6 +64,9 @@ impl ExecutionEngine {
                 // Note: This is a workaround - in a real implementation,
                 // we'd have better type handling
                 self.execute_seq_scan(plan)
+            }
+            PlanType::IndexScan => {
+                self.execute_index_scan(plan)
             }
             PlanType::Insert => {
                 self.execute_insert(plan)
@@ -108,6 +113,37 @@ impl ExecutionEngine {
             Ok(results)
         } else {
             Err("Plan is not a SeqScanPlanNode".to_string())
+        }
+    }
+    
+    /// Execute an index scan plan
+    fn execute_index_scan(&self, plan: &dyn PlanNode) -> Result<Vec<Tuple>, String> {
+        // Downcast to IndexScanPlanNode
+        if let Some(index_scan_plan) = plan.as_any().downcast_ref::<IndexScanPlanNode>() {
+            let mut executor = IndexScanExecutor::new(
+                index_scan_plan.clone(),
+                self.table_manager.clone(),
+                self.catalog.clone(),
+            );
+            
+            // Initialize executor
+            if let Err(e) = executor.init() {
+                return Err(format!("Failed to initialize IndexScanExecutor: {:?}", e));
+            }
+            
+            // Collect all results
+            let mut results = Vec::new();
+            loop {
+                match executor.next() {
+                    Ok(Some(tuple)) => results.push(tuple),
+                    Ok(None) => break, // No more tuples
+                    Err(e) => return Err(format!("Error during index scan: {:?}", e)),
+                }
+            }
+            
+            Ok(results)
+        } else {
+            Err("Plan is not an IndexScanPlanNode".to_string())
         }
     }
     

@@ -4,6 +4,7 @@
 
 use crate::binder::{BoundStatement, BoundSelect, BoundInsert, BoundUpdate, BoundDelete};
 use crate::execution::plans::seq_scan_plan::SeqScanPlanNode;
+use crate::execution::plans::index_scan_plan::IndexScanPlanNode;
 use crate::execution::plans::filter_plan::FilterPlanNode;
 use crate::execution::plans::dml_plan::{InsertPlanNode, UpdatePlanNode, DeletePlanNode};
 use crate::execution::plans::plan_node::{PlanNode, AbstractPlanNode};
@@ -11,6 +12,7 @@ use crate::execution::plans::plan_node::{PlanNode, AbstractPlanNode};
 /// Plan node types for execution
 pub enum Plan {
     SeqScan(SeqScanPlanNode),
+    IndexScan(IndexScanPlanNode),
     Filter(FilterPlanNode),
     Insert(InsertPlanNode),
     Update(UpdatePlanNode),
@@ -24,6 +26,7 @@ impl Clone for Plan {
     fn clone(&self) -> Self {
         match self {
             Plan::SeqScan(s) => Plan::SeqScan(s.clone()),
+            Plan::IndexScan(i) => Plan::IndexScan(i.clone()),
             Plan::Filter(_) => Plan::Filter(FilterPlanNode::new("".to_string())), // Simplified
             Plan::Insert(i) => Plan::Insert(i.clone()),
             Plan::Update(u) => Plan::Update(u.clone()),
@@ -39,6 +42,7 @@ impl std::fmt::Debug for Plan {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Plan::SeqScan(_) => write!(f, "Plan::SeqScan(...)"),
+            Plan::IndexScan(_) => write!(f, "Plan::IndexScan(...)"),
             Plan::Filter(_) => write!(f, "Plan::Filter(...)"),
             Plan::Insert(_) => write!(f, "Plan::Insert(...)"),
             Plan::Update(_) => write!(f, "Plan::Update(...)"),
@@ -121,6 +125,7 @@ impl Plan {
     pub fn to_plan_node(self) -> Box<dyn PlanNode> {
         match self {
             Plan::SeqScan(plan) => Box::new(plan),
+            Plan::IndexScan(plan) => Box::new(plan),
             Plan::Filter(plan) => Box::new(plan),
             Plan::Insert(plan) => Box::new(plan),
             Plan::Update(plan) => Box::new(plan),
@@ -151,6 +156,7 @@ impl Plan {
     pub fn plan_type(&self) -> crate::execution::types::PlanType {
         match self {
             Plan::SeqScan(_) => crate::execution::types::PlanType::SeqScan,
+            Plan::IndexScan(_) => crate::execution::types::PlanType::IndexScan,
             Plan::Filter(_) => crate::execution::types::PlanType::Filter,
             Plan::Insert(_) => crate::execution::types::PlanType::Insert,
             Plan::Update(_) => crate::execution::types::PlanType::Update,
