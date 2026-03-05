@@ -1,5 +1,7 @@
 //! DML Plan Nodes (Insert, Update, Delete)
 
+use std::any::Any;
+
 use crate::execution::types::PlanType;
 
 use super::plan_node::PlanNode;
@@ -40,6 +42,10 @@ impl PlanNode for InsertPlanNode {
     fn children(&self) -> Vec<&dyn PlanNode> {
         Vec::new()
     }
+    
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
 }
 
 /// Update plan node - updates tuples in a table
@@ -47,6 +53,7 @@ impl PlanNode for InsertPlanNode {
 pub struct UpdatePlanNode {
     table_name: String,
     updates: Vec<(String, String)>,  // (column, value) pairs
+    where_clause: Option<String>,     // Optional WHERE clause
 }
 
 impl UpdatePlanNode {
@@ -54,7 +61,13 @@ impl UpdatePlanNode {
         Self {
             table_name,
             updates,
+            where_clause: None,
         }
+    }
+    
+    pub fn with_where_clause(mut self, where_clause: String) -> Self {
+        self.where_clause = Some(where_clause);
+        self
     }
 
     pub fn table_name(&self) -> &str {
@@ -63,6 +76,10 @@ impl UpdatePlanNode {
 
     pub fn updates(&self) -> &[(String, String)] {
         &self.updates
+    }
+    
+    pub fn where_clause(&self) -> Option<&str> {
+        self.where_clause.as_deref()
     }
 }
 
@@ -77,6 +94,10 @@ impl PlanNode for UpdatePlanNode {
 
     fn children(&self) -> Vec<&dyn PlanNode> {
         Vec::new()
+    }
+    
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 }
 
@@ -107,5 +128,9 @@ impl PlanNode for DeletePlanNode {
 
     fn children(&self) -> Vec<&dyn PlanNode> {
         Vec::new()
+    }
+    
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 }

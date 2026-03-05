@@ -38,6 +38,9 @@ pub trait ManageBufferPool: Send + Sync {
     /// Fetch a page from buffer pool
     fn fetch_page(&self, page_id: PageId) -> Result<Option<Page>, BufferPoolError>;
     
+    /// Update a page in buffer pool (write modified page back)
+    fn update_page(&self, page_id: PageId, page: Page) -> Result<bool, BufferPoolError>;
+    
     /// Unpin a page
     fn unpin_page(&self, page_id: PageId, is_dirty: bool) -> Result<bool, BufferPoolError>;
     
@@ -379,6 +382,30 @@ impl BufferPoolManager {
         Ok(true)
     }
 
+    /// Update a page in buffer pool (write modified page back)
+    pub fn update_page(&self, page_id: PageId, page: Page) -> Result<bool, BufferPoolError> {
+        let frame_id = {
+            let table = self.page_table.lock().unwrap();
+            match table.get(&page_id) {
+                Some(fid) => *fid,
+                None => return Ok(false), // Page not in buffer pool
+            }
+        };
+        
+        let mut frame = self.frames[frame_id.0 as usize].lock().unwrap();
+        
+        if frame.get_pin_count() == 0 {
+            // Page not pinned, cannot update
+            return Ok(false);
+        }
+        
+        // Replace the page in the frame
+        frame.set_page(page);
+        frame.mark_dirty();
+        
+        Ok(true)
+    }
+
     /// Flush all pages
     pub fn flush_all(&self) -> Result<(), BufferPoolError> {
         let table = self.page_table.lock().unwrap();
@@ -418,6 +445,10 @@ impl ManageBufferPool for BufferPoolManager {
 
     fn fetch_page(&self, page_id: PageId) -> Result<Option<Page>, BufferPoolError> {
         self.fetch_page(page_id)
+    }
+
+    fn update_page(&self, page_id: PageId, page: Page) -> Result<bool, BufferPoolError> {
+        self.update_page(page_id, page)
     }
 
     fn unpin_page(&self, page_id: PageId, is_dirty: bool) -> Result<bool, BufferPoolError> {

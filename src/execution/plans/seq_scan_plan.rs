@@ -1,5 +1,7 @@
 //! Seq Scan Plan Node
 
+use std::any::Any;
+
 use crate::execution::types::PlanType;
 
 use super::plan_node::PlanNode;
@@ -45,5 +47,9 @@ impl PlanNode for SeqScanPlanNode {
 
     fn children(&self) -> Vec<&dyn PlanNode> {
         Vec::new()
+    }
+    
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 }

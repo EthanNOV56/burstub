@@ -1,5 +1,7 @@
 //! Filter Plan Node
 
+use std::any::Any;
+
 use crate::execution::types::PlanType;
 
 use super::plan_node::PlanNode;
@@ -47,5 +49,9 @@ impl PlanNode for FilterPlanNode {
         } else {
             Vec::new()
         }
+    }
+    
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 }

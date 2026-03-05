@@ -126,8 +126,9 @@ impl BurstUBBuilder {
         bpm: Arc<dyn ManageBufferPool>,
         txnm: Arc<dyn ManageTransaction>,
         ctl: Arc<Catalog>,
+        table_manager: Arc<TableManager>,
     ) -> Box<dyn Executor> {
-        Box::new(ExecutionEngine::new(bpm, txnm, ctl))
+        Box::new(ExecutionEngine::new(bpm, txnm, ctl, table_manager))
     }
 }
 
@@ -175,7 +176,7 @@ impl BurstUBBuilder {
         let ctl = Arc::new(self.build_catalog(bpm.clone(), lkm.clone(), lgm.clone()));
         let table_manager = Arc::new(TableManager::new(ctl.clone(), bpm.clone()));
         // txnm.set_catalog(ctl.clone());
-        let ee = self.build_execution_engine(bpm.clone(), txnm.clone(), ctl.clone());
+        let ee = self.build_execution_engine(bpm.clone(), txnm.clone(), ctl.clone(), table_manager.clone());
 
         BurstUBInstance {
             disk_manager: dm,

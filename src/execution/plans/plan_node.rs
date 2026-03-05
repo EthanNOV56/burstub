@@ -1,5 +1,7 @@
 //! Plan node types for BurstUB
 
+use std::any::Any;
+
 use crate::execution::types::PlanType;
 
 /// Abstract plan node trait
@@ -12,6 +14,9 @@ pub trait PlanNode: Send {
     
     /// Get children plan nodes
     fn children(&self) -> Vec<&dyn PlanNode>;
+    
+    /// Downcast to Any for type checking
+    fn as_any(&self) -> &dyn Any;
 }
 
 /// Simple plan node wrapper
@@ -47,5 +52,9 @@ impl PlanNode for AbstractPlanNode {
     
     fn children(&self) -> Vec<&dyn PlanNode> {
         self.children.iter().map(|c| c.as_ref()).collect()
+    }
+    
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 }
